@@ -18,25 +18,40 @@ export function realPath(item) {
   }
 }
 
-export function walk(item) {
-  let bytes = 0, count = 0, newest = 0;
+export class BudgetError extends Error {
+  constructor(reason) { super(`over budget: ${reason}`); this.reason = reason; }
+}
+
+// marker: also report whether any entry below item has that name (the result then carries a `marked` flag).
+// ignored: a name predicate; matching entries below item are not read, only flagged (`ignored`).
+// budget: { maxEntries, deadline } (deadline on the performance.now() clock); exceeding either throws BudgetError.
+export function walk(item, marker, ignored, budget) {
+  let bytes = 0, count = 0, newest = 0, marked = false, skipped = false;
+  const maxEntries = budget?.maxEntries ?? Infinity, deadline = budget?.deadline ?? Infinity;
   function visit(p) {
     const stat = fs.lstatSync(p);
+    if (marker && path.basename(p) === marker) marked = true;
     count++;
+    // The clock is read every 256 entries: cheap, yet a single huge directory cannot run past the deadline.
+    if (count > maxEntries) throw new BudgetError("entries");
+    if ((count & 255) === 0 && performance.now() > deadline) throw new BudgetError("time");
     newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs);
     if (stat.isDirectory()) {
-      for (const name of fs.readdirSync(p).sort()) visit(path.join(p, name));
+      for (const name of fs.readdirSync(p).sort()) {
+        if (ignored?.(name)) { skipped = true; continue; }
+        visit(path.join(p, name));
+      }
     } else bytes += stat.size;
   }
   visit(item);
-  return { bytes, count, newest };
+  return marker ? { bytes, count, newest, marked, ignored: skipped } : { bytes, count, newest };
 }
 
 export function context(env = process.env) {
   const conf = loadConf(env);
   const detected = detect(conf, env, { probe: false, create: false });
-  return { conf, home: homeDir(env), mode: detected.mode, root: detected.root,
-    work: env.CLEAN_DEV_WORK || workRoot(conf, detected.mode, env) };
+  return { conf, home: homeDir(env), mode: detected.mode, root: detected.root, mounted: detected.mounted,
+    work: workRoot(conf, detected.mode, env) };
 }
 
 const CACHE_VARIABLES = [
@@ -129,7 +144,7 @@ export function report(env = process.env, { check = false } = {}) {
   }
   return { mode: c.mode, root: c.root,
     drives: [{ name: "internal", path: c.home, free: freeBytes(c.home) },
-      { name: "external", path: c.conf.mountPoint, free: freeBytes(c.conf.mountPoint) }],
+      { name: "external", path: c.conf.mountPoint, free: c.mounted ? freeBytes(c.conf.mountPoint) : null }],
     roots: [measurement(c.conf.internalRoot), measurement(c.conf.externalCache)],
     routing, caches: [...known].sort().map(measurement), homes, errors: c.conf.errors };
 }

@@ -21,8 +21,11 @@ const CACHE_VARIABLES = [
 export function snapshot(root) {
   const entries = [];
   function visit(p) {
-    const s = fs.lstatSync(p);
-    entries.push([path.relative(root, p), s.mode, s.size, s.mtimeMs, s.ctimeMs,
+    // report (not --check) takes the machine-wide lock for its run: the lock file, and so the state folder's own
+    // size and times, are not report output.
+    if (path.basename(p) === "scan.lock") return;
+    const s = fs.lstatSync(p), state = p.endsWith(path.join("state", "clean-development"));
+    entries.push([path.relative(root, p), s.mode, state ? null : s.size, state ? null : s.mtimeMs, state ? null : s.ctimeMs,
       s.isSymbolicLink() ? fs.readlinkSync(p) : s.isFile() ? fs.readFileSync(p).toString("base64") : null]);
     if (s.isDirectory()) for (const name of fs.readdirSync(p).sort()) visit(path.join(p, name));
   }
@@ -293,4 +296,11 @@ test("report and shell routing agree on agent ID boundaries and Claude precedenc
   const base = { ...s.env, CODEX_THREAD_ID: accepted[1] };
   assert.equal(report({ ...base, CLAUDE_CODE_SESSION_ID: "KEY1" }).routing.length, 0, "nonempty Claude ID takes precedence even if rejected");
   assert.ok(report({ ...base, CLAUDE_CODE_SESSION_ID: "" }).routing.some((r) => r.name === "TMPDIR"), "empty Claude ID falls back to Codex");
+});
+
+test("report gives no external free space for a same-device folder that is not a mount", () => {
+  const s = sim({ mounted: true }); delete s.env.DEV_STORAGE_VOLUME_TEST;
+  const external = report(s.env).drives.find((d) => d.name === "external");
+  assert.equal(external.free, null);
+  assert.match(reportText(report(s.env)), /external free: unavailable/);
 });

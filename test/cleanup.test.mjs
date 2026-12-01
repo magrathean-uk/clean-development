@@ -11,14 +11,30 @@ const DAY = 86400000;
 const future = () => Date.now() + 40 * DAY;
 function setup(mounted = true) {
   const s = sim({ mounted });
+  // The work root comes from policy: DEV_EXTERNAL names a folder that does not exist, so it is ~/dev/work in both modes.
+  fs.appendFileSync(s.config, `DEV_EXTERNAL=${s.vol}/no-dev-root\n`);
   s.work = path.join(s.home, "dev", "work");
-  s.env.CLEAN_DEV_WORK = s.work;
+  fs.mkdirSync(s.work, { recursive: true });
   for (const root of [s.ext, s.int]) fs.mkdirSync(root, { recursive: true });
   return s;
 }
 function folder(p) { mk(path.join(p, "nested", "file"), "12345"); return p; }
 function claim(s, name, config) {
   const project = path.join(s.home, "dev", "source", name);
+  if (typeof config !== "string") {
+    fs.mkdirSync(project, { recursive: true });
+    let index = 0;
+    config = { schemaVersion: 2, ...config };
+    for (const key of ["buildDirs", "depDirs"]) {
+      if (!config[key]) continue;
+      config[key] = config[key].map((value) => {
+        if (!path.isAbsolute(value)) return value;
+        const link = `claim-${index++}`;
+        fs.symlinkSync(value, path.join(project, link));
+        return link;
+      });
+    }
+  }
   mk(path.join(project, ".clean-development.json"), typeof config === "string" ? config : JSON.stringify(config));
   return project;
 }
@@ -26,6 +42,7 @@ const paths = (result, kind) => result.items.filter((r) => !kind || r.kind === k
 function snapshot(root) {
   const entries = [];
   function visit(p) {
+    if (p.endsWith(path.join("state", "clean-development"))) return;
     const s = fs.lstatSync(p);
     entries.push([path.relative(root, p), s.mode, s.size, s.mtimeMs, s.ctimeMs,
       s.isSymbolicLink() ? fs.readlinkSync(p) : s.isFile() ? fs.readFileSync(p).toString("base64") : null]);
@@ -34,6 +51,65 @@ function snapshot(root) {
   visit(root);
   return entries;
 }
+
+test("invalid project declarations cannot authorise cache or completed job moves", () => {
+  for (const config of [
+    { schemaVersion: 3, buildDirs: ["out"] },
+    { schemaVersion: 2, enabled: false, buildDirs: ["out"] },
+    { schemaVersion: 2, buildDirs: ["../out"] }
+  ]) {
+    const s = setup(), now = future();
+    const project = claim(s, "protected", config);
+    const target = folder(path.join(s.ext, "builds", "protected"));
+    fs.symlinkSync(target, path.join(project, "out"));
+    const job = folder(path.join(s.work, "jobs", "protected", "done"));
+    mk(path.join(job, ".done"));
+    const listed = cleanup(s.env, { project, now });
+    assert.deepEqual(paths(listed), []);
+    const applied = applyCleanup(s.env, { project, now, id: listed.id });
+    assert.equal(applied.moved.length, 0);
+    assert.ok(fs.existsSync(path.join(target, "nested", "file")));
+    assert.ok(fs.existsSync(path.join(job, ".done")));
+  }
+});
+
+test("legacy declarations use detected directories and invalid neighbours protect claimed output", () => {
+  const s = setup(), now = future();
+  const target = folder(path.join(s.ext, "builds", "legacy"));
+  const project = claim(s, "legacy", { schemaVersion: 1 });
+  mk(path.join(project, "Package.swift"));
+  fs.symlinkSync(target, path.join(project, ".build"));
+  assert.deepEqual(paths(cleanup(s.env, { project, now })), [target]);
+  const neighbour = claim(s, "neighbour", "{invalid");
+  const list = cleanup(s.env, { project, now });
+  assert.deepEqual(paths(list), []);
+  assert.ok(list.skipped.some((line) => line.includes(path.join(neighbour, ".clean-development.json"))));
+  assert.equal(applyCleanup(s.env, { project, now, id: list.id }).moved.length, 0);
+  assert.ok(fs.existsSync(path.join(target, "nested", "file")));
+});
+
+test("an opt-out added after apply rescan prevents the individual move", (t) => {
+  const s = setup(), now = future();
+  const target = folder(path.join(s.ext, "builds", "owned"));
+  const project = claim(s, "owner", { buildDirs: [target] });
+  const list = cleanup(s.env, { project, now });
+  assert.deepEqual(paths(list), [target]);
+  const configFile = path.join(project, ".clean-development.json");
+  const originalFsync = fs.fsyncSync;
+  let changed = false;
+  t.mock.method(fs, "fsyncSync", (fd) => {
+    if (!changed) {
+      changed = true;
+      const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+      config.enabled = false;
+      fs.writeFileSync(configFile, JSON.stringify(config));
+    }
+    return originalFsync(fd);
+  });
+  const result = applyCleanup(s.env, { project, now, id: list.id });
+  assert.equal(result.moved.length, 0);
+  assert.ok(fs.existsSync(path.join(target, "nested", "file")));
+});
 
 test("cleanup lists completed jobs and project claims; excludes aggregates, own paths and recent items", () => {
   const s = setup(), now = future();
@@ -60,51 +136,25 @@ test("cleanup lists completed jobs and project claims; excludes aggregates, own 
   assert.deepEqual(snapshot(s.root), before);
 });
 
-test("unknown-owner and internal fallback candidates obey claim, age, category and mode exclusions", () => {
+test("unknown-owner output is excluded in both storage modes", () => {
   for (const mounted of [true, false]) {
-    const s = setup(mounted), now = future(), active = mounted ? s.ext : s.int;
-    const stale = folder(path.join(active, "builds", "stale"));
-    const scratch = folder(path.join(active, "scratch", "stale"));
-    const recent = folder(path.join(active, "builds", "three-days"));
-    const recentTime = new Date(now - 3 * DAY);
-    fs.utimesSync(path.join(recent, "nested", "file"), recentTime, recentTime);
-    folder(path.join(active, "deps", "old-tool"));
-    folder(path.join(active, "other", "old"));
-    const claimed = folder(path.join(active, "builds", "claimed"));
-    const contains = folder(path.join(active, "builds", "contains"));
-    const inner = folder(path.join(active, "builds", "inside", "child"));
-    const internalClaim = folder(path.join(s.int, "builds", "project"));
-    const internalStale = folder(path.join(s.int, "builds", "eight-days"));
-    const internalScratch = folder(path.join(s.int, "scratch", "three-days"));
-    fs.utimesSync(path.join(internalScratch, "nested", "file"), recentTime, recentTime);
-    folder(path.join(s.int, "deps", "old-tool"));
-    claim(s, "live", { buildDirs: [claimed, path.join(contains, "nested"), path.dirname(inner), internalClaim] });
-    const before = snapshot(s.root), result = cleanup(s.env, { now });
-    assert.ok(paths(result, "d").includes(stale));
-    assert.ok(paths(result, "d").includes(scratch));
-    for (const excluded of [recent, claimed, contains, internalClaim, internalScratch]) assert.ok(!paths(result).includes(excluded), excluded);
-    assert.ok(!paths(result).includes(path.dirname(inner)));
-    assert.ok(!paths(result).some((p) => p.includes("/deps/") || p.includes("/other/")));
-    assert.ok(result.items.every((r) => ![active, path.join(active, "deps"), path.join(active, "builds"), path.join(active, "scratch")].includes(r.path)));
-    if (mounted) assert.ok(paths(result, "e").includes(internalStale));
-    else { assert.equal(paths(result, "e").length, 0); assert.ok(paths(result, "d").includes(internalStale)); }
+    const s = setup(mounted), root = mounted ? s.ext : s.int;
+    for (const category of ["builds", "scratch"]) {
+      folder(path.join(root, category, "old"));
+      folder(path.join(root, category, "c-abcdef012345"));
+    }
+    const before = snapshot(s.root);
+    assert.deepEqual(paths(cleanup(s.env, { now: future() })), []);
     assert.deepEqual(snapshot(s.root), before);
   }
 });
 
-test("age uses the newest descendant's mtime or ctime, at 24-hour and 7-day boundaries", () => {
-  const s = setup(), candidate = folder(path.join(s.ext, "builds", "old"));
-  const initial = cleanup(s.env, { now: future() }).items[0].newest;
-  assert.deepEqual(paths(cleanup(s.env, { now: initial + 7 * DAY })), [candidate]);
-  assert.deepEqual(paths(cleanup(s.env, { now: initial + 7 * DAY - 1 })), []);
-  const job = folder(path.join(s.work, "jobs", "p", "j"));
+test("completed job age uses the newest descendant at the 24-hour boundary", () => {
+  const s = setup(), job = folder(path.join(s.work, "jobs", "p", "j"));
   mk(path.join(job, ".done"));
-  const newest = cleanup(s.env, { now: future() }).items.find((r) => r.path === job).newest;
-  assert.ok(paths(cleanup(s.env, { now: newest + DAY })).includes(job));
-  assert.ok(!paths(cleanup(s.env, { now: newest + DAY - 1 })).includes(job));
-  const old = new Date(0);
-  fs.utimesSync(path.join(candidate, "nested", "file"), old, old);
-  assert.equal(cleanup(s.env).items.length, 0, "old mtimes do not hide fresh ctimes");
+  const newest = cleanup(s.env, { now: future() }).items[0].newest;
+  assert.deepEqual(paths(cleanup(s.env, { now: newest + DAY })), [job]);
+  assert.deepEqual(paths(cleanup(s.env, { now: newest + DAY - 1 })), []);
 });
 
 test("malformed or unreadable claims suppress every d/e row and a repaired claim permits retry", () => {
@@ -122,8 +172,8 @@ test("malformed or unreadable claims suppress every d/e row and a repaired claim
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /unknown-owner: skipped \(unreadable claim /);
     assert.deepEqual(snapshot(s.root), before);
-    fs.writeFileSync(file, '{"buildDirs":[]}');
-    assert.equal(cleanup(s.env, { now }).items.length, 2);
+    fs.writeFileSync(file, '{"schemaVersion":2,"buildDirs":[]}');
+    assert.equal(cleanup(s.env, { now }).items.length, 0);
   }
   const s = setup();
   folder(path.join(s.ext, "builds", "stale"));
@@ -139,13 +189,14 @@ test("claims are found in worktrees and explicit projects and resolve directory 
   const s = setup(), now = future();
   const owned = folder(path.join(s.ext, "builds", "owned"));
   const project = path.join(s.work, "worktrees", "repo", "task");
-  mk(path.join(project, ".clean-development.json"), JSON.stringify({ buildDirs: ["out"] }));
+  mk(path.join(project, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, buildDirs: ["out"] }));
   fs.symlinkSync(owned, path.join(project, "out"));
   assert.equal(cleanup(s.env, { now }).items.length, 0);
   assert.deepEqual(paths(cleanup(s.env, { project, now })), [owned]);
   const extra = folder(path.join(s.ext, "builds", "extra"));
   const externalProject = path.join(s.root, "explicit-project");
-  mk(path.join(externalProject, ".clean-development.json"), JSON.stringify({ buildDirs: [extra] }));
+  mk(path.join(externalProject, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, buildDirs: ["out"] }));
+  fs.symlinkSync(extra, path.join(externalProject, "out"));
   const result = cleanup(s.env, { project: externalProject, now });
   assert.deepEqual(paths(result, "c"), [extra]);
   assert.equal(paths(result, "d").length, 0);
@@ -153,9 +204,11 @@ test("claims are found in worktrees and explicit projects and resolve directory 
 
 test("symlinks are never followed, missing claim targets protect containers, fingerprints detect restored-mtime edits", async () => {
   const s = setup(), now = future();
-  const item = folder(path.join(s.ext, "builds", "candidate"));
+  const item = folder(path.join(s.work, "jobs", "project", "candidate"));
+  mk(path.join(item, ".done"), "");
   const outside = folder(path.join(s.root, "outside"));
   fs.symlinkSync(outside, path.join(item, "link"));
+  fs.mkdirSync(path.join(s.ext, "builds"), { recursive: true });
   fs.symlinkSync(outside, path.join(s.ext, "builds", "symlink-item"));
   const contains = folder(path.join(s.ext, "builds", "contains-missing"));
   claim(s, "missing", { buildDirs: [path.join(contains, "missing")] });
@@ -163,7 +216,7 @@ test("symlinks are never followed, missing claim targets protect containers, fin
   assert.equal(first.id, second.id);
   assert.deepEqual(paths(first), [item]);
   assert.equal(first.items[0].bytes, 5 + Buffer.byteLength(outside));
-  assert.equal(first.items[0].count, 4);
+  assert.equal(first.items[0].count, 5);
   assert.deepEqual(snapshot(s.root), before);
   const file = path.join(item, "nested", "file"), stat = fs.statSync(file);
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -184,8 +237,8 @@ function git(s, dir, ...args) {
 }
 
 test("only merged clean worktrees are listed; dirty, untracked, unmerged and recently touched are excluded", () => {
-  const s = setup(), now = future(), repo = path.join(s.root, "repository");
-  fs.mkdirSync(repo);
+  const s = setup(), now = future(), repo = path.join(s.home, "dev", "source", "repository");
+  fs.mkdirSync(repo, { recursive: true });
   git(s, repo, "init", "-q", "-b", "main");
   mk(path.join(repo, "tracked"), "original");
   git(s, repo, "add", "tracked");
@@ -207,6 +260,89 @@ test("only merged clean worktrees are listed; dirty, untracked, unmerged and rec
   assert.deepEqual(snapshot(s.root), before, "git status must not refresh worktree indices");
   assert.equal(cli(s, ["cleanup"]).status, 0);
   assert.deepEqual(snapshot(s.root), before);
+});
+
+test("the primary checkout's opt-out protects its worktree outside discovery roots", () => {
+  const s = setup(), now = future(), repo = path.join(s.root, "outside-discovery");
+  fs.mkdirSync(repo);
+  git(s, repo, "init", "-q", "-b", "main");
+  mk(path.join(repo, "tracked"), "project data");
+  git(s, repo, "add", "tracked");
+  git(s, repo, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+  const worktree = path.join(s.work, "worktrees", "repo", "merged");
+  git(s, repo, "worktree", "add", "-qb", "merged", worktree);
+  assert.deepEqual(paths(cleanup(s.env, { now }), "a"), [], "a primary outside discovery requires explicit scope");
+  const oldList = cleanup(s.env, { project: repo, now });
+  assert.deepEqual(paths(oldList, "a"), [worktree]);
+  mk(path.join(repo, ".clean-development.json"), '{"schemaVersion":2,"enabled":false}');
+  assert.deepEqual(paths(cleanup(s.env, { project: repo, now }), "a"), []);
+  assert.equal(applyCleanup(s.env, { id: oldList.id, project: repo, now }).status, 3);
+  assert.equal(fs.readFileSync(path.join(worktree, "tracked"), "utf8"), "project data");
+});
+
+for (const gitDir of ["git-admin", "storage/.git"]) test(`a linked worktree with unproven primary at ${gitDir} cannot authorise a move`, () => {
+  const s = setup(), now = future(), repo = path.join(s.root, "separate-checkout");
+  const target = folder(path.join(s.ext, "builds", "linked"));
+  fs.mkdirSync(repo);
+  fs.mkdirSync(path.dirname(path.join(s.root, gitDir)), { recursive: true });
+  git(s, repo, "init", "-q", "-b", "main", "--separate-git-dir", path.join(s.root, gitDir));
+  mk(path.join(repo, "tracked"), "project data");
+  git(s, repo, "add", "tracked");
+  git(s, repo, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+  const worktree = path.join(s.work, "worktrees", "repo", "merged");
+  git(s, repo, "worktree", "add", "-qb", "merged", worktree);
+  mk(path.join(repo, ".clean-development.json"), '{"schemaVersion":2,"enabled":false}');
+  assert.deepEqual(paths(cleanup(s.env, { now }), "a"), []);
+  fs.mkdirSync(path.join(s.home, "dev", "source"), { recursive: true });
+  fs.symlinkSync(repo, path.join(s.home, "dev", "source", "primary"));
+  assert.deepEqual(paths(cleanup(s.env, { now }), "a"), []);
+  fs.symlinkSync(target, path.join(worktree, "out"));
+  mk(path.join(worktree, ".clean-development.json"), '{"schemaVersion":2,"buildDirs":["out"]}');
+  const list = cleanup(s.env, { project: worktree, now });
+  assert.deepEqual(paths(list), []);
+  assert.equal(applyCleanup(s.env, { project: worktree, now, id: list.id }).moved.length, 0);
+  assert.equal(fs.readFileSync(path.join(target, "nested", "file"), "utf8"), "12345");
+});
+
+test("an opted-out checkout also protects jobs named by its alias", () => {
+  const s = setup(), now = future(), project = claim(s, "canonical", { enabled: false });
+  fs.symlinkSync(project, path.join(path.dirname(project), "alias"));
+  const job = folder(path.join(s.work, "jobs", "alias", "finished"));
+  mk(path.join(job, ".done"));
+  assert.deepEqual(paths(cleanup(s.env, { now })), []);
+  assert.ok(fs.existsSync(path.join(job, ".done")));
+});
+
+test("an unrelated invalid declaration does not block a completed scoped job", () => {
+  const s = setup(), now = future();
+  const project = claim(s, "owner", {});
+  claim(s, "unrelated", "{invalid");
+  const job = folder(path.join(s.work, "jobs", "owner", "finished"));
+  mk(path.join(job, ".done"));
+  const listed = cleanup(s.env, { project, now });
+  assert.deepEqual(paths(listed), [job]);
+  const { status, moved } = applyCleanup(s.env, { project, now, id: listed.id });
+  assert.equal(status, 0);
+  assert.equal(moved[0].path, job);
+});
+
+test("a second checkout alias cannot conceal an ambiguous job owner", () => {
+  const s = setup(), now = future();
+  fs.appendFileSync(s.config, 'DEV_REPO_DIRS="source admin"\n');
+  const project = claim(s, "app", {});
+  const job = folder(path.join(s.work, "jobs", "app", "finished"));
+  mk(path.join(job, ".done"));
+  const listed = cleanup(s.env, { project, now });
+  assert.deepEqual(paths(listed), [job]);
+  const other = path.join(s.root, "other-checkout"), admin = path.join(s.home, "dev", "admin");
+  fs.mkdirSync(other);
+  fs.mkdirSync(admin);
+  fs.symlinkSync(other, path.join(admin, "aaa"));
+  fs.symlinkSync(other, path.join(admin, "app"));
+  assert.deepEqual(paths(cleanup(s.env, { project, now })), []);
+  assert.deepEqual(paths(cleanup(s.env, { now })), []);
+  assert.equal(applyCleanup(s.env, { project, now, id: listed.id }).status, 3);
+  assert.equal(fs.readFileSync(path.join(job, "nested", "file"), "utf8"), "12345");
 });
 
 test("cleanup rejects invalid options without writing", () => {
@@ -306,8 +442,9 @@ test("missing and mismatched ids refuse with exit 3 and no writes", () => {
 
 test("an added file or same-size nested rewrite with restored mtime refuses the entire apply; relisting permits retry", async () => {
   for (const edit of ["added", "rewritten"]) {
-    const s = futureCli(setup()), item = folder(path.join(s.ext, "builds", "item"));
-    folder(path.join(s.int, "builds", "other"));
+    const s = futureCli(setup()), item = folder(path.join(s.work, "jobs", "project", "item"));
+    const other = folder(path.join(s.work, "jobs", "project", "other"));
+    mk(path.join(item, ".done")); mk(path.join(other, ".done"));
     const first = JSON.parse(cli(s, ["cleanup", "--json"]).stdout);
     const file = path.join(item, "nested", "file"), stat = fs.statSync(file);
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -328,8 +465,9 @@ test("an added file or same-size nested rewrite with restored mtime refuses the 
 
 test("skip validates comma delimiters, positive in-range distinct integers before any writes", () => {
   const s = setup(), now = future();
-  folder(path.join(s.ext, "builds", "one"));
-  folder(path.join(s.ext, "builds", "two"));
+  const one = folder(path.join(s.work, "jobs", "project", "one"));
+  const two = folder(path.join(s.work, "jobs", "project", "two"));
+  mk(path.join(one, ".done")); mk(path.join(two, ".done"));
   const list = cleanup(s.env, { now }), before = snapshot(s.root);
   for (const skip of ["", "0", "-1", "1,", ",1", "1,,2", "1 2", "1.5", "01", "3", "1,1", "9007199254740992"]) {
     assert.throws(() => apply(s, { id: list.id, now, skip }), /--skip/);
@@ -345,8 +483,9 @@ test("skip validates comma delimiters, positive in-range distinct integers befor
 test("cross-device and permission rename failures retain originals, copy nothing and permit retry", (t) => {
   for (const code of ["EXDEV", "EACCES"]) {
     const s = setup(), now = future();
-    const item = folder(path.join(s.ext, "builds", "item"));
-    const other = folder(path.join(s.ext, "builds", "other"));
+    const item = folder(path.join(s.work, "jobs", "project", "item"));
+    const other = folder(path.join(s.work, "jobs", "project", "other"));
+    mk(path.join(item, ".done")); mk(path.join(other, ".done"));
     const list = cleanup(s.env, { now });
     const originalRename = fs.renameSync;
     const mock = t.mock.method(fs, "renameSync", (from, to) => {
@@ -374,17 +513,18 @@ test("cross-device and permission rename failures retain originals, copy nothing
 });
 
 test("redirected Trash and manifest write failures prevent moves and can be retried", (t) => {
-  const s = setup(), now = future(), item = folder(path.join(s.ext, "builds", "item"));
+  const s = setup(), now = future(), item = folder(path.join(s.work, "jobs", "project", "item"));
+  mk(path.join(item, ".done"));
   const elsewhere = path.join(s.root, "elsewhere");
   fs.mkdirSync(elsewhere);
-  fs.symlinkSync(elsewhere, path.join(s.vol, ".Trashes"));
+  fs.symlinkSync(elsewhere, path.join(s.home, ".Trash"));
   const id = cleanup(s.env, { now }).id;
   const unsafe = apply(s, { id, now });
   assert.equal(unsafe.status, 1);
   assert.match(unsafe.failed[0].error, /unsafe Trash directory/);
   assert.ok(fs.existsSync(item));
   assert.deepEqual(fs.readdirSync(elsewhere), []);
-  fs.renameSync(path.join(s.vol, ".Trashes"), path.join(s.vol, "redirected-trash"));
+  fs.renameSync(path.join(s.home, ".Trash"), path.join(s.home, "redirected-trash"));
   const mock = t.mock.method(fs, "writeSync", () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); });
   const full = apply(s, { id, now });
   mock.mock.restore();
@@ -395,20 +535,97 @@ test("redirected Trash and manifest write failures prevent moves and can be retr
   assert.equal(apply(s, { id, now }).status, 0);
 });
 
-test("worktree moves prune registration immediately only while the external volume is mounted", () => {
+test("worktree move and restore preserves status, branch and an unavailable sibling", () => {
   for (const mounted of [true, false]) {
-    const s = setup(mounted), now = future(), repo = path.join(s.root, "repo");
-    fs.mkdirSync(repo);
+    const s = setup(mounted), now = future(), repo = path.join(s.home, "dev", "source", "repo");
+    fs.mkdirSync(repo, { recursive: true });
     git(s, repo, "init", "-q", "-b", "main");
-    mk(path.join(repo, "tracked"));
+    mk(path.join(repo, "tracked"), "original fixture bytes\n");
     git(s, repo, "add", "tracked");
     git(s, repo, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
     const item = path.join(s.work, "worktrees", "repo", "merged");
+    const sibling = path.join(s.root, "sibling"), absent = path.join(s.root, "offline-sibling");
     git(s, repo, "worktree", "add", "-q", "-b", "merged", item);
+    git(s, repo, "worktree", "add", "-q", "-b", "sibling", sibling);
+    fs.renameSync(sibling, absent);
     const id = cleanup(s.env, { now }).id, result = apply(s, { id, now });
     assert.equal(result.status, 0, JSON.stringify(result.failed));
     assert.equal(result.moved.length, 1);
-    assert.ok(fs.existsSync(path.join(result.moved[0].destination, "tracked")));
-    assert.equal(git(s, repo, "worktree", "list", "--porcelain").includes(item), !mounted);
+    const moved = result.moved[0].destination;
+    assert.equal(fs.readFileSync(path.join(moved, "tracked"), "utf8"), "original fixture bytes\n");
+    assert.equal(git(s, moved, "status", "--porcelain"), "");
+    assert.equal(git(s, moved, "symbolic-ref", "--short", "HEAD"), "merged");
+    assert.ok(git(s, repo, "worktree", "list", "--porcelain").includes(`worktree ${sibling}\n`));
+    git(s, moved, "worktree", "move", moved, item);
+    fs.renameSync(absent, sibling);
+    assert.equal(git(s, item, "status", "--porcelain"), "");
+    assert.equal(git(s, item, "symbolic-ref", "--short", "HEAD"), "merged");
+    assert.equal(git(s, sibling, "status", "--porcelain"), "");
+    assert.equal(git(s, sibling, "symbolic-ref", "--short", "HEAD"), "sibling");
+    assert.equal(fs.readFileSync(path.join(item, "tracked"), "utf8"), "original fixture bytes\n");
   }
+});
+
+test("worktree keep marker added after approval retracts its manifest entry", (t) => {
+  const s = setup(), now = future(), repo = path.join(s.home, "dev", "source", "repo");
+  fs.mkdirSync(repo, { recursive: true });
+  git(s, repo, "init", "-q", "-b", "main");
+  mk(path.join(repo, "tracked"));
+  git(s, repo, "add", "tracked");
+  git(s, repo, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+  const item = path.join(s.work, "worktrees", "repo", "merged");
+  git(s, repo, "worktree", "add", "-q", "-b", "merged", item);
+  const id = cleanup(s.env, { now }).id;
+  const fsync = fs.fsyncSync;
+  let added = false;
+  t.mock.method(fs, "fsyncSync", (fd) => {
+    fsync(fd);
+    if (!added) { added = true; mk(path.join(item, ".clean-development-keep")); }
+  });
+  const result = apply(s, { id, now });
+  assert.equal(result.status, 1);
+  assert.equal(result.moved.length, 0);
+  assert.match(result.failed[0].error, /candidate changed/);
+  assert.ok(fs.existsSync(path.join(item, ".clean-development-keep")));
+  const trash = path.join(s.home, ".Trash");
+  const [dir] = fs.readdirSync(trash);
+  assert.equal(fs.readFileSync(path.join(trash, dir, "MANIFEST.txt"), "utf8"), "");
+  assert.ok(git(s, repo, "worktree", "list", "--porcelain").includes(`worktree ${item}\n`));
+});
+
+test("worktree failure after a Git move retains the recovery manifest", () => {
+  const s = setup(), now = future(), repo = path.join(s.home, "dev", "source", "repo");
+  fs.mkdirSync(repo, { recursive: true });
+  git(s, repo, "init", "-q", "-b", "main");
+  mk(path.join(repo, "tracked"));
+  git(s, repo, "add", "tracked");
+  git(s, repo, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+  const item = path.join(s.work, "worktrees", "repo", "merged");
+  git(s, repo, "worktree", "add", "-q", "-b", "merged", item);
+  const id = cleanup(s.env, { now }).id;
+  const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  assert.ok(path.isAbsolute(realGit));
+  const bin = path.join(s.root, "bin");
+  const shim = mk(path.join(bin, "git"), `#!/bin/sh\n${JSON.stringify(realGit)} "$@"\nresult=$?\ncase " $* " in *" worktree move "*) [ "$result" = 0 ] && exit 9;; esac\nexit "$result"\n`);
+  fs.chmodSync(shim, 0o755);
+  const previous = process.env.PATH;
+  process.env.PATH = `${bin}:${previous}`;
+  let result;
+  try { result = apply(s, { id, now }); } finally { process.env.PATH = previous; }
+  assert.equal(result.status, 1);
+  assert.equal(result.moved.length, 1);
+  const moved = result.moved[0];
+  assert.match(result.failed[0].error, /git worktree move failed/);
+  assert.ok(fs.readFileSync(moved.manifest, "utf8").includes(JSON.stringify(item)));
+  assert.equal(git(s, moved.destination, "status", "--porcelain"), "");
+  git(s, moved.destination, "worktree", "move", moved.destination, item);
+  assert.equal(git(s, item, "status", "--porcelain"), "");
+});
+
+test("enabled:false keeps claims protecting folders but never lists them under --project", () => {
+  const s = setup(), now = future();
+  const owned = folder(path.join(s.ext, "builds", "owned"));
+  const project = claim(s, "optout", { schemaVersion: 2, enabled: false, buildDirs: [owned] });
+  const result = cleanup(s.env, { project, now });
+  assert.deepEqual(paths(result), []);
 });

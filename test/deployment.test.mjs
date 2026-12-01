@@ -409,6 +409,67 @@ for (const phase of ["preflight", "runtime-published"]) test(`installer refuses 
   assert.equal(fs.readFileSync(replacement, "utf8"), "old activation\n");
 });
 
+// Finder drops .DS_Store files into folders it has opened; they are not release bytes.
+function finderMarks(dir) {
+  const marks = [path.join(dir, ".DS_Store"), path.join(dir, "lib", ".DS_Store")];
+  for (const mark of marks) fs.writeFileSync(mark, "finder metadata");
+  return marks;
+}
+
+test("a stray .DS_Store in an installed release folder does not make the installer refuse it", () => {
+  const s = sim({ mounted: false });
+  const first = installPackage(plugin, s.env);
+  assert.equal(first.status, "committed");
+  finderMarks(first.runtime);
+  assert.equal(treeDigest(first.runtime), first.digest);
+  const again = installPackage(plugin, s.env);
+  assert.equal(again.status, "committed");
+  assert.equal(again.digest, first.digest);
+  mk(path.join(first.runtime, "unexpected-edit"), "different release bytes");
+  assert.throws(() => installPackage(plugin, s.env), /immutable release differs/);
+});
+
+test("a source runtime holding .DS_Store files installs a release that carries none", () => {
+  const s = sim({ mounted: false }), src = path.join(s.root, "dirty-package");
+  fs.cpSync(plugin, src, { recursive: true, filter: (p) => !p.includes(`${path.sep}node_modules`) && !p.includes(`${path.sep}.git`) });
+  const clean = installPackage(plugin, s.env, { dryRun: true });
+  finderMarks(path.join(src, "runtime"));
+  fs.writeFileSync(path.join(src, "runtime", "bin", ".DS_Store"), "finder metadata");
+  const r = installPackage(src, s.env);
+  assert.equal(r.status, "committed");
+  assert.equal(r.digest, clean.digest, "the source digest ignores the marks");
+  const found = [];
+  (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name === ".DS_Store") found.push(path.join(d, e.name)); if (e.isDirectory()) walk(path.join(d, e.name)); } })(r.runtime);
+  assert.deepEqual(found, []);
+  assert.equal(treeDigest(r.runtime), r.digest);
+});
+
+// An install holding the previous release (same version, older bytes) must accept and activate this one. Changing
+// runtime or installer bytes without a version bump fails here with "immutable release differs".
+test("an install holding the 1.1.0 release accepts and activates the current release", () => {
+  const s = sim({ mounted: false }), previous = "1.1.0", old = path.join(s.root, "previous-package");
+  assert.notEqual(VERSION, previous, "the current release must not reuse the previous release's version");
+  fs.cpSync(plugin, old, { recursive: true, filter: (p) => !p.includes(`${path.sep}node_modules`) && !p.includes(`${path.sep}.git`) });
+  fs.writeFileSync(path.join(old, "runtime", "VERSION"), previous + "\n");
+  const conf = path.join(old, "runtime", "lib", "conf.mjs");
+  fs.writeFileSync(conf, fs.readFileSync(conf, "utf8").replace(`export const VERSION = "${VERSION}";`, `export const VERSION = "${previous}";`)
+    + "// stands in for the older 1.1.0 bytes\n");
+  const first = installPackage(old, s.env);
+  assert.equal(first.status, "committed");
+  const releases = runtimeRoot(s.env), oldDigest = treeDigest(path.join(releases, previous));
+  assert.match(fs.readFileSync(hookShimPath(s.env), "utf8"), new RegExp(`/${previous.replace(/\./g, "\\.")}'`));
+  const second = installPackage(plugin, s.env);
+  assert.equal(second.status, "committed");
+  assert.equal(second.version, VERSION);
+  const shim = fs.readFileSync(hookShimPath(s.env), "utf8"), wrapper = fs.readFileSync(path.join(s.home, "dev", "machine", "bin", "clean-development"), "utf8");
+  assert.ok(shim.includes(path.join(releases, VERSION)), "the hook shim names the current release");
+  assert.ok(wrapper.includes(path.join(releases, VERSION, "bin")), "the command wrapper runs the current release");
+  assert.equal(treeDigest(path.join(releases, previous)), oldDigest, "the previous release is retained unchanged");
+  const version = spawnSync(path.join(s.home, "dev", "machine", "bin", "clean-development"), ["version"], {
+    cwd: s.root, env: { ...s.env, CLEAN_DEV_NODE: process.execPath }, encoding: "utf8", timeout: 10000 });
+  assert.equal(version.stdout.trim(), VERSION, version.stderr);
+});
+
 test("abrupt installer death is explicitly recoverable without deleting the published runtime", () => {
   const s = sim({ mounted: false });
   const wrapper = mk(path.join(s.home, "dev", "machine", "bin", "clean-development"), "old activation\n");
@@ -434,7 +495,9 @@ test("abrupt installer death is explicitly recoverable without deleting the publ
   assert.equal(fs.readFileSync(unrelated, "utf8"), "keep");
   console.log(`negative recovery: ${refused.stderr.trim().split(": /")[0]}`);
   fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+  const stage = mk(path.join(`${receipt.runtime}.installing-${id}`, "lib", "partial.mjs"), "partial");
   const recovered = recover();
+  assert.equal(fs.existsSync(path.dirname(path.dirname(stage))), false, "recovery removes the transaction's staging folder");
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.equal(fs.readFileSync(wrapper, "utf8"), "old activation\n");
   assert.equal(treeDigest(receipt.runtime), receipt.digest, "published immutable recovery bytes remain available");
@@ -587,6 +650,14 @@ function rollbackRecords(s, dir = path.join(runtimeRoot(s.env), "rollback")) {
   return fs.existsSync(dir) ? fs.readdirSync(dir).sort().map((name) => path.join(dir, name)) : [];
 }
 
+function expectedSourceCommit() {
+  const result = spawnSync("git", ["-C", plugin, "rev-parse", "HEAD"], { encoding: "utf8" });
+  if (result.status !== 0) return "unavailable (source is not a Git checkout)";
+  const sha = result.stdout.trim();
+  assert.match(sha, /^[a-f0-9]{40,64}$/);
+  return sha;
+}
+
 test("an open Claude or Codex session reuses its captured hook command across a runtime install", () => {
   const s = legacyRelease(), cached = new Map();
   fs.writeFileSync(s.wrapper, '#!/bin/sh\ncase "$1" in\n  version) echo 0.7.0;;\n  hook) echo "old release";;\n  *) exit 89;;\nesac\n');
@@ -640,9 +711,7 @@ test("current release upgrade records rollback before switching, refreshes hooks
   }
   assert.equal(fs.readFileSync(s.codexConfig, "utf8"), '[features]\nhooks = true\n');
   const firstBytes = fs.readFileSync(record);
-  const sourceCommit = spawnSync("git", ["-C", plugin, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-  assert.match(sourceCommit, /^[a-f0-9]{40}$/);
-  assert.ok(firstBytes.toString().includes(`Source commit: ${sourceCommit}`));
+  assert.ok(firstBytes.toString().includes(`Source commit: ${expectedSourceCommit()}`));
   assert.match(path.basename(record), new RegExp(`^rollback-\\d{4}-\\d{2}-\\d{2}T.*Z-.*-from-0\\.7\\.0-to-${VERSION.replaceAll(".", "\\.")}\\.md$`));
   const retried = installPackage(plugin, s.env, { config: true });
   assert.equal(retried.digest, result.digest);
@@ -759,6 +828,49 @@ test("recorded rollback command restores a committed upgrade after the package c
   assert.equal(installPackage(plugin, s.env, { config: true }).status, "committed");
 });
 
+for (const mounted of [false, true]) {
+  test(`fresh install deactivates from its receipt (${mounted ? "external" : "internal"} mode)`, () => {
+    const s = sim({ mounted, volume: "FixtureDisk" });
+    const src = path.join(s.root, "package"), env = { ...s.env, CLEAN_DEV_NODE: process.execPath };
+    fs.mkdirSync(src);
+    for (const name of ["runtime", "machine", "scripts", "fragments", "installer.mjs", "install-lock.mjs", "install.sh"])
+      fs.cpSync(path.join(plugin, name), path.join(src, name), { recursive: true });
+    const hookSettings = [
+      mk(path.join(s.home, ".claude/settings.json"), '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"existing-claude"}]}]}}\n'),
+      mk(path.join(s.home, ".codex/hooks.json"), '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"existing-codex"}]}]}}\n'),
+    ];
+    const startup = mk(path.join(s.home, ".zshenv"), 'export EXISTING_SHELL_SETTING=kept\n');
+    const cacheData = mk(path.join(s.int, "deps/sentinel"), "keep cache data\n");
+    const existing = [s.config, startup, cacheData, ...hookSettings];
+    const original = existing.map((file) => fs.readFileSync(file));
+    const run = (command, args) => {
+      const result = spawnSync(command, args, { cwd: s.root, env, encoding: "utf8", timeout: 15000 });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return result.stdout;
+    };
+    const installer = path.join(src, "install.sh");
+    assert.equal(JSON.parse(run("/bin/sh", [installer, "--dry-run", "--config"])).status, "preview");
+    const installed = JSON.parse(run("/bin/sh", [installer, "--config"]));
+    const wrapper = path.join(s.home, "dev/machine/bin/clean-development");
+    assert.equal(run(wrapper, ["version"]).trim(), VERSION);
+    assert.equal(JSON.parse(run(wrapper, ["report", "--check", "--json"])).mode, mounted ? "external" : "internal");
+    for (const file of hookSettings) assert.equal(JSON.parse(fs.readFileSync(file)).hooks.SessionStart.length, 1);
+    fs.appendFileSync(startup, '[ -r "$HOME/dev/machine/env.zsh" ] && . "$HOME/dev/machine/env.zsh"\n');
+    assert.equal(run("/bin/zsh", ["-fc", '. "$HOME/.zshenv"; printf "%s %s" "$EXISTING_SHELL_SETTING" "$CLEAN_DEV_MODE"']), `kept ${mounted ? "external" : "internal"}`);
+    fs.renameSync(src, `${src}-moved`);
+    const record = fs.readFileSync(installed.rollbackRecord, "utf8");
+    assert.match(record, /From version: none/);
+    const command = record.split("```sh\n")[1].split("\n```")[0];
+    assert.equal(JSON.parse(run("/bin/sh", ["-c", command])).status, "rolled-back");
+    fs.writeFileSync(startup, original[1]); // Undo the shell startup edit made by this fixture's user.
+    assert.equal(run("/bin/zsh", ["-fc", '. "$HOME/.zshenv"; printf "%s %s" "$EXISTING_SHELL_SETTING" "${CLEAN_DEV_MODE-unset}"']), "kept unset");
+    existing.forEach((file, i) => assert.deepEqual(fs.readFileSync(file), original[i]));
+    for (const file of [wrapper, hookShimPath(s.env), path.join(s.home, "dev/machine/env.zsh")])
+      assert.equal(fs.existsSync(file), false, file);
+    assert.equal(treeDigest(installed.runtime), installed.digest);
+  });
+}
+
 test("upgrade refuses unsafe rollback record before activation and succeeds after correction", () => {
   const s = legacyRelease(), recordDir = path.join(s.root, "records");
   fs.symlinkSync(path.dirname(s.wrapper), recordDir, "dir");
@@ -826,7 +938,7 @@ test("record-dir CLI supports quoted paths outside home, previews without writes
   assert.deepEqual(rollbackRecords(s), [], "custom directory replaces the default");
   for (const file of records) {
     const text = fs.readFileSync(file, "utf8");
-    assert.match(text, /Source commit: [a-f0-9]{40}/);
+    assert.ok(text.includes(`Source commit: ${expectedSourceCommit()}`));
     assert.match(text, /--rollback/);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   }

@@ -27,21 +27,23 @@ export function privateTestSource(name) {
   if (relative === null || path.isAbsolute(relative) || relative.split(/[\\/]/).includes("..")) return null;
   return path.join(path.dirname(plugin), relative);
 }
-export function sim({ mounted = true } = {}) {
-  const base = process.env.CLEAN_DEV_TEST_DIR;
-  if (!base || !path.isAbsolute(base)) throw new Error("CLEAN_DEV_TEST_DIR must be absolute scratch");
+// parent: an extra folder name between CLEAN_DEV_TEST_DIR and the fixture (fixture paths must not affect results).
+export function sim({ mounted = true, parent = "", volume = "External" } = {}) {
+  if (!process.env.CLEAN_DEV_TEST_DIR || !path.isAbsolute(process.env.CLEAN_DEV_TEST_DIR)) throw new Error("CLEAN_DEV_TEST_DIR must be absolute scratch");
+  const base = path.join(process.env.CLEAN_DEV_TEST_DIR, parent);
   fs.mkdirSync(base, { recursive: true });
   const root = fs.realpathSync(fs.mkdtempSync(path.join(base, "safety-")));
   const home = path.join(root, "home");
-  const vol = path.join(root, "Volumes", "External");
-  fs.mkdirSync(path.join(home, "dev", "machine"), { recursive: true });
+  const vol = path.join(root, "Volumes", volume);
+  fs.mkdirSync(path.join(home, "dev", "machine", "state", "clean-development"), { recursive: true });
   if (mounted) fs.mkdirSync(path.join(vol, "dev", "cache"), { recursive: true });
   const config = path.join(home, "dev", "machine", "storage.conf");
   fs.writeFileSync(config, fs.readFileSync(path.join(plugin, "machine", "storage.conf"), "utf8")
+    .replace(/^EXTERNAL_VOLUME=.*$/m, `EXTERNAL_VOLUME=${volume}`)
     .replace(/^EXTERNAL_ROOT=.*$/m, `EXTERNAL_ROOT=${vol}/dev`)
     .replace(/^LAB_ROOT=.*$/m, `LAB_ROOT=${vol}/dev/lab`)
     .replace(/^MODELS_ROOT=.*$/m, `MODELS_ROOT=${vol}/models`));
-  return { root, home, vol, config, env: { HOME: home, PATH: "/usr/bin:/bin", DEV_STORAGE_VOLUME_TEST: mounted ? "mounted" : "absent" },
+  return { root, home, vol, config, env: { HOME: home, PATH: "/usr/bin:/bin", CLEAN_DEV_BACKGROUND: "1", DEV_STORAGE_VOLUME_TEST: mounted ? "mounted" : "absent" },
     ext: path.join(vol, "dev", "cache"), int: path.join(home, "dev", "machine", "cache") };
 }
 export function hook(s, event, harness, input = {}) {
@@ -58,10 +60,37 @@ export function mk(p, text = "sentinel") { fs.mkdirSync(path.dirname(p), { recur
 export function snapshot(root) {
   const rows = [];
   function visit(item) {
+    // The scan lock of a cleanup or report run lives in the state dir (sim() creates it); it is state, not fixture content.
+    if (item.endsWith(path.join("state", "clean-development"))) return;
     const st = fs.lstatSync(item);
     rows.push([path.relative(root, item), st.mode, st.ino, st.mtimeMs, st.ctimeMs,
       st.isSymbolicLink() ? fs.readlinkSync(item) : st.isFile() ? fs.readFileSync(item).toString("base64") : null]);
     if (st.isDirectory()) for (const name of fs.readdirSync(item).sort()) visit(path.join(item, name));
   }
   visit(root); return rows;
+}
+
+// A fixture with a 1.1.0 layout in storage.conf (both roots, ignore lists, repository and size folders, rules).
+export function layoutSim({ mounted = true, extra = "", parent = "" } = {}) {
+  const s = sim({ mounted, parent });
+  fs.appendFileSync(s.config, [
+    `DEV_EXTERNAL=${s.vol}/dev`,
+    'DEV_LAYOUT="source keep DEV_SOURCE Code we write, one repository per folder"',
+    'DEV_LAYOUT="records keep DEV_RECORDS Paperwork per project"',
+    'DEV_LAYOUT="work scratch Scratch while the drive is away"',
+    'DEV_LAYOUT="machine rebuild Tool plumbing | caches"',
+    'DEV_EXTERNAL_LAYOUT="records keep Bulk evidence"',
+    'DEV_EXTERNAL_LAYOUT="work scratch DEV_SCRATCHPAD Worktrees and jobs"',
+    'DEV_EXTERNAL_LAYOUT="cache scratch Dependency caches"',
+    'DEV_EXTERNAL_LAYOUT="lab keep Lab data"',
+    'DEV_IGNORE="private*"',
+    'DEV_EXTERNAL_IGNORE="private*"',
+    'DEV_REPO_DIRS="source"',
+    'DEV_SIZE_DIRS="records/*"',
+    'DEV_RULE="Code we write goes in source/."',
+    'DEV_RULE="Nothing else belongs at a root."',
+    extra, ""].join("\n"));
+  for (const d of ["source/app", "records/app", "work"]) fs.mkdirSync(path.join(s.home, "dev", d), { recursive: true });
+  if (mounted) for (const d of ["records", "work", "lab"]) fs.mkdirSync(path.join(s.vol, "dev", d), { recursive: true });
+  return s;
 }

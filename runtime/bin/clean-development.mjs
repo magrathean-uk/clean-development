@@ -2,13 +2,18 @@
 // Storage reports, cleanup previews and project initialisation.
 import fs from "node:fs";
 import path from "node:path";
-import { VERSION } from "../lib/conf.mjs";
+import os from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { VERSION, stateDir } from "../lib/conf.mjs";
 
 const usage = `Usage: clean-development <command>
   report [--json] [--check]
   cleanup [--json] [--project DIR]
   cleanup --apply <id> [--skip N,...] [--project DIR] [--json]
   init [--write] [DIR]
+  layout --check [--json]
+  layout --write-readmes
   hook <session-start|stop|session-end> <claude|codex>
   version
   help | --help | -h
@@ -30,6 +35,54 @@ function options(args, booleans, values = [], allowDir = false) {
   return out;
 }
 
+const BUSY_EXIT = 75;
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+// macOS: the heavy commands (cleanup, report) re-exec themselves once under `taskpolicy -b` (background CPU and disk
+// priority). The parent only relays: it forwards SIGINT, SIGTERM and SIGHUP to the child, passes stdio and the exit
+// status through, exits 128+signo when the child dies by a signal, and never runs the operation itself afterwards.
+// Without taskpolicy (or in the child) this returns null and the command runs in this process.
+function relay(argv, env = process.env) {
+  if (env.CLEAN_DEV_BACKGROUND) return null;
+  const tool = env.CLEAN_DEV_TASKPOLICY || "/usr/sbin/taskpolicy";
+  try { fs.accessSync(tool, fs.constants.X_OK); } catch { return null; }
+  return new Promise((resolve) => {
+    // Handlers first: with none registered, a signal between the spawn and the registration would kill this relay and
+    // leave the child running. Node delivers a signal on the event loop, which cannot run before the spawn returns,
+    // so one that arrived early is forwarded to the child as soon as it exists.
+    let child = null;
+    const forward = (signal) => { if (child) { try { child.kill(signal); } catch { /* already gone */ } } };
+    for (const signal of SIGNALS) process.on(signal, forward);
+    const done = (code) => { for (const signal of SIGNALS) process.off(signal, forward); resolve(code); };
+    child = spawn(tool, ["-b", process.execPath, fileURLToPath(import.meta.url), ...argv], {
+      stdio: "inherit", env: { ...env, CLEAN_DEV_BACKGROUND: "1" } });
+    child.on("error", (e) => { console.error(`clean-development: cannot start ${tool}: ${e.code || e.message}`); done(2); });
+    child.on("exit", (code, signal) => done(signal ? 128 + (os.constants.signals[signal] ?? 0) : code));
+    // A signal already queued by the kernel is delivered by the event loop after this returns, to the child.
+  });
+}
+
+// The machine-wide scan lock: a kernel flock on scan.lock in the state dir, taken by `lockf -s -t 0 <fd>` on a
+// descriptor this process keeps open, so the lock lives exactly as long as this process (the kernel drops it when
+// the process dies, however it dies; there is no stale lock to reclaim). Held elsewhere: exit 75 at once. Without
+// a working lockf the command refuses (exit 75); it never runs unlocked.
+function locked(fn, env = process.env) {
+  const tool = env.CLEAN_DEV_LOCKF || "/usr/bin/lockf";
+  const refuse = (why) => { console.error(`clean-development: busy: cannot take the scan lock (${why}); refusing to run unlocked`); return BUSY_EXIT; };
+  try { fs.accessSync(tool, fs.constants.X_OK); } catch { return refuse(`${tool} not found`); }
+  const file = path.join(stateDir(env), "scan.lock");
+  let fd;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600);
+  } catch (e) { return refuse(`${file}: ${e.code || e.message}`); }
+  const r = spawnSync(tool, ["-s", "-t", "0", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
+  if (r.status === BUSY_EXIT) { console.error("clean-development: busy"); return BUSY_EXIT; }
+  if (r.status !== 0) return refuse(`${tool} ${r.error ? r.error.code : r.signal ? `killed by ${r.signal}` : `exit ${r.status}`}`);
+  // fd stays open (and the lock held) until the process exits.
+  return fn();
+}
+
 async function main(argv) {
   // Handle help before argument validation, configuration reads or command dispatch.
   if (!argv.length || argv.some((arg) => ["help", "--help", "-h"].includes(arg))) {
@@ -45,9 +98,14 @@ async function main(argv) {
     const opts = options(args, ["--json", "--check"]);
     const { report, reportText } = await import("../lib/report.mjs");
     const check = opts["--check"];
-    const result = report(process.env, { check });
-    console.log(opts["--json"] ? JSON.stringify(result, null, 2) : reportText(result));
-    return check && (result.routing.length || result.errors.length) ? 1 : 0;
+    const run = () => {
+      const result = report(process.env, { check });
+      console.log(opts["--json"] ? JSON.stringify(result, null, 2) : reportText(result));
+      return check && (result.routing.length || result.errors.length) ? 1 : 0;
+    };
+    // --check never sizes storage: no lock and no re-exec.
+    if (check) return run();
+    return await (relay(argv) ?? locked(run));
   }
   if (command === "cleanup") {
     const applyIndex = args.indexOf("--apply");
@@ -57,14 +115,26 @@ async function main(argv) {
     const opts = options(args, ["--json"], ["--project", "--apply", "--skip"]);
     if (opts["--skip"] !== undefined && opts["--apply"] === undefined) throw new Error("--skip requires --apply");
     const { cleanup, cleanupText, applyCleanup, applyText } = await import("../lib/cleanup.mjs");
-    if (opts["--apply"] !== undefined) {
-      const result = applyCleanup(process.env, { id: opts["--apply"], skip: opts["--skip"], project: opts["--project"] });
-      const text = opts["--json"] ? JSON.stringify(result, null, 2) : applyText(result);
-      if (result.status === 3) console.error(text); else console.log(text);
-      return result.status;
-    }
-    const result = cleanup(process.env, { project: opts["--project"] });
-    console.log(opts["--json"] ? JSON.stringify(result, null, 2) : cleanupText(result)); return 0;
+    return await (relay(argv) ?? locked(() => {
+      if (opts["--apply"] !== undefined) {
+        const result = applyCleanup(process.env, { id: opts["--apply"], skip: opts["--skip"], project: opts["--project"] });
+        const text = opts["--json"] ? JSON.stringify(result, null, 2) : applyText(result);
+        if (result.status === 3) console.error(text); else console.log(text);
+        return result.status;
+      }
+      const result = cleanup(process.env, { project: opts["--project"] });
+      console.log(opts["--json"] ? JSON.stringify(result, null, 2) : cleanupText(result)); return 0;
+    }));
+  }
+  if (command === "layout") {
+    const opts = options(args, ["--check", "--json", "--write-readmes"]);
+    if (!!opts["--check"] === !!opts["--write-readmes"]) throw new Error("layout needs exactly one of --check or --write-readmes");
+    if (opts["--json"] && !opts["--check"]) throw new Error("--json requires --check");
+    const { checkLayout, layoutText, writeReadmes } = await import("../lib/layout.mjs");
+    if (opts["--write-readmes"]) { console.log(writeReadmes(process.env).join("\n")); return 0; }
+    const result = checkLayout(process.env);
+    console.log(opts["--json"] ? JSON.stringify(result, null, 2) : layoutText(result));
+    return result.findings.length ? 1 : 0;
   }
   if (command === "init") {
     const opts = options(args, ["--write"], [], true);

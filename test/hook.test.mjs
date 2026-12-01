@@ -38,10 +38,10 @@ test("Stop, SessionEnd and invalid invocations exit 0 silently and preserve the 
   assert.deepEqual(snapshot(s.root), before);
 });
 
-test("context handles invalid policy and HOME, and offers cleanup when free space is low", () => {
+test("context handles invalid policy and HOME, and never offers cleanup, even when free space is low", () => {
   const s = sim(); fs.appendFileSync(s.config, "INTERNAL_MIN_FREE_GB=1000000000\n");
   let before = snapshot(s.root);
-  assert.match(context(hook(s, "session-start", "codex")), /cleanup available/);
+  assert.doesNotMatch(context(hook(s, "session-start", "codex")), /cleanup available/);
   assert.deepEqual(snapshot(s.root), before);
   fs.appendFileSync(s.config, "INTERNAL_ROOT=relative\n"); before = snapshot(s.root);
   assert.match(context(hook(s, "session-start", "claude")), /storage.conf problems/);
@@ -93,4 +93,14 @@ test("the shell launcher returns silently for Stop and SessionEnd without lookin
     assert.equal(r.status, 0); assert.equal(r.stdout, ""); assert.equal(r.stderr, "");
   }
   assert.deepEqual(snapshot(s.root), before);
+});
+
+test("low internal space adds no cleanup offer, in either mode", async () => {
+  const { contextText } = await import("../runtime/lib/hook.mjs");
+  const s = sim({ mounted: true }); fs.appendFileSync(s.config, "INTERNAL_MIN_FREE_GB=100\n");
+  const GB = 1024 ** 3;
+  const text = (internalGB) => contextText(s.env, (p) => (p.startsWith(s.home) ? internalGB : 500) * GB);
+  assert.match(text(20), /mode=external.*free=500 GB$/);
+  assert.doesNotMatch(text(20), /cleanup available/);
+  assert.doesNotMatch(text(300), /cleanup available/);
 });

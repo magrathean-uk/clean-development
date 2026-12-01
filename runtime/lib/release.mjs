@@ -1,18 +1,20 @@
 // A release digest covers names, executable permissions and bytes; no symlink/special-file adoption.
+// Finder .DS_Store files (exact name, any level) are not release bytes: skipped before any stat.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 
-export const DIGEST_ALGORITHM = "sha256(sorted-relative-name,NUL,executable-bit,NUL,bytes)";
+export const DIGEST_ALGORITHM = "sha256(sorted-relative-name,NUL,executable-bit,NUL,bytes; .DS_Store skipped)";
+export const IGNORED_RELEASE_NAME = ".DS_Store";
 export function treeDigest(root, rootFiles = []) {
   const st = fs.lstatSync(root);
   if (!st.isDirectory() || st.isSymbolicLink()) throw new Error(`release root is not a real directory: ${root}`);
   const h = createHash("sha256");
   function walk(dir, rel = "") {
-    const entries = new Map(fs.readdirSync(dir).map((name) => [name, path.join(dir, name)]));
+    const names = fs.readdirSync(dir), entries = new Map(names.filter((name) => name !== IGNORED_RELEASE_NAME).map((name) => [name, path.join(dir, name)]));
     if (!rel) for (const file of rootFiles) {
       const name = path.basename(file);
-      if (entries.has(name)) throw new Error(`duplicate release entry: ${name}`);
+      if (names.includes(name) || entries.has(name)) throw new Error(`duplicate release entry: ${name}`);
       entries.set(name, file);
     }
     for (const name of [...entries.keys()].sort()) {
