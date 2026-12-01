@@ -268,11 +268,14 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
 }
 
 export function layoutText(result) {
-  return [...result.roots.map((r) => `root: ${r.name} ${r.path}${r.checked ? "" : " (skipped)"}`),
-    ...result.findings.map((f) => `finding: ${f.kind} ${f.path} (${f.detail})`),
-    ...result.info.map((f) => `info: ${f.kind} ${f.path} (${f.detail})`),
+  const partial = result.roots.some((root) => !root.checked) || result.notes.length > 0;
+  return [...result.roots.map((root) => `${root.name} root ${root.checked ? "checked" : "skipped"}: ${root.path}`),
+    ...result.findings.map((finding) => `finding: ${finding.path} (${finding.detail})`),
+    ...result.info.map((entry) => `info: ${entry.path} (${entry.detail})`),
     ...result.notes.map((n) => `note: ${n}`),
-    `layout: ${result.findings.length} finding${result.findings.length === 1 ? "" : "s"}`].join("\n");
+    ...(result.roots.length ? [result.findings.length
+      ? `layout: ${result.findings.length} finding${result.findings.length === 1 ? "" : "s"}${partial ? " (partial inspection)" : ""}`
+      : partial ? "layout: no findings in the parts checked (partial inspection)" : "layout: clean"] : [])].join("\n");
 }
 
 export function writeReadmes(env = process.env) {

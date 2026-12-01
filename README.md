@@ -1,4 +1,4 @@
-# Clean Development 2.0.1
+# Clean Development 2.1.0
 
 Clean Development routes development caches, build output and scratch files to configured storage, and helps clear them safely. It is designed for macOS workstations using Claude Code or Codex. OpenCode can use the environment routing.
 
@@ -11,12 +11,12 @@ git clone https://github.com/magrathean-uk/clean-development.git
 cd clean-development
 ```
 
-See [CONTRACT.md](CONTRACT.md) for the 2.x command and installation contracts.
+See the [install-and-undo walkthrough](docs/install-and-undo.md) for a short example with the published safety release, and [CONTRACT.md](CONTRACT.md) for the 2.x command and installation contracts.
 
 ## What it does
 
 - Routes cache, build and scratch locations according to `machine/storage.conf`. The external volume is used when it is mounted and its cache directory is writable; otherwise the internal root is used, and dependency caches and builds still go there.
-- `clean-development report` prints free space on both drives, the size of each root, routing variables that point outside the root and known cache folders outside the root. It never writes. `report --check` exits 1 when a routing variable is outside the root.
+- `clean-development report` prints free space, storage sizes and routing problems. Size measurements share a 10-second time budget. If a measurement runs out of time, the report names its path and marks the size incomplete. Set `CLEAN_DEV_REPORT_BUDGET_S` to choose another budget. A blocked filesystem call can outlast it. `report --check` checks routing without measuring storage.
 - `clean-development cleanup` lists what could be cleared and never changes anything. `cleanup --apply <id>` moves the approved items to the Trash.
 - `clean-development layout --check` compares `~/dev` and the external dev root with the layout in `storage.conf`. It reports unknown entries, misplaced Git repositories, oversized records, idle work and README drift. `layout --write-readmes` refreshes managed READMEs and preserves existing edits. If a README needs to be replaced deliberately, first move it aside so you can recover it.
 - The SessionStart hook prints one line: mode, root, free space, and a layout note when the quick layout checks find something.
@@ -76,7 +76,13 @@ The active `storage.conf` sets the external volume, the internal fallback, the f
 
 `cleanup --apply <id> [--skip N,...] [--project DIR]` rescans with the preview's scope and exits 3 without moving items if the list changed or the rescan is incomplete. The cleanup scan has a cooperative time budget (`CLEAN_DEV_CLEANUP_BUDGET_S`, default 300 seconds). Cleanup and full reports hold one machine-wide lock and exit 75 if it is busy or unavailable. `report --check` only checks routing and policy.
 
-Items move into the Trash on their own volume. Use `--json` with apply to record each original path, destination and `MANIFEST.txt` path. Ordinary folders can be moved back to their recorded original path. For a linked worktree, use `git -C "<repository>" worktree move "<Trash destination>" "<original path>"`, then run `git -C "<original path>" status`. Git keeps the worktree registered throughout the move. Make sure the original path is free before restoring. Space is recovered when the Trash is emptied.
+Items move into the Trash on their own volume. Apply shows each completed move's original path, destination and manifest, and gives the same paths in `--json` output. Move an ordinary folder back to its recorded original path. To restore a linked worktree, run `git -C "<Trash destination>" worktree move "<Trash destination>" "<original path>"`, then run `git -C "<original path>" status`. Make sure the original path is free before restoring. Space is recovered when the Trash is emptied.
+
+### If the external drive is disconnected
+
+1. Keep work-in-progress, build records and recovery instructions in the repository or a durable records folder before a planned disconnect.
+2. Stop or checkpoint work that still needs the old storage path. A running process keeps the paths it inherited. Start a fresh shell and run `clean-development report --check` to check internal fallback before restarting work.
+3. Wait for the drive before starting work that needs external-only VM disks, models or datasets. After reconnection, start a new shell and confirm external routing before resuming work there.
 
 Never use cache or scratch as the sole copy of unfinished work, rollback data or evidence.
 

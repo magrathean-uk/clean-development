@@ -128,5 +128,3 @@ export function ensureLayout(root) {
 export function freeBytes(p) {
   try { const s = fs.statfsSync(p); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
 }
-export const GB = 1024 ** 3;
-export const fmtGB = (b) => (b === null || b === undefined ? "unknown" : `${(b / GB).toFixed(b < 10 * GB ? 1 : 0)} GB`);

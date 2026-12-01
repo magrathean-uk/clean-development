@@ -4,6 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { homeDir, loadConf, stateDir, VERSION } from "./conf.mjs";
 import { detect, freeBytes, workRoot } from "./storage.mjs";
+import { formatBytes, formatRows } from "./format.mjs";
 
 export const inside = (root, item) => item === root || item.startsWith(root + path.sep);
 
@@ -22,22 +23,39 @@ export class BudgetError extends Error {
   constructor(reason) { super(`over budget: ${reason}`); this.reason = reason; }
 }
 
+function directoryNames(item, deadline) {
+  const dir = fs.opendirSync(item);
+  const names = [];
+  try {
+    while (performance.now() < deadline) {
+      const entry = dir.readSync();
+      if (entry === null) return names;
+      names.push(entry.name);
+    }
+    throw new BudgetError("time");
+  } finally { dir.closeSync(); }
+}
+
 // marker: also report whether any entry below item has that name (the result then carries a `marked` flag).
 // ignored: a name predicate; matching entries below item are not read, only flagged (`ignored`).
-// budget: { maxEntries, deadline } (deadline on the performance.now() clock); exceeding either throws BudgetError.
+// budget: { maxEntries, deadline, boundDirectoryReads }; exceeding a limit throws BudgetError.
 export function walk(item, marker, ignored, budget) {
   let bytes = 0, count = 0, newest = 0, marked = false, skipped = false;
   const maxEntries = budget?.maxEntries ?? Infinity, deadline = budget?.deadline ?? Infinity;
+  const boundDirectoryReads = budget?.boundDirectoryReads;
   function visit(p) {
+    if (boundDirectoryReads && performance.now() >= deadline) throw new BudgetError("time");
     const stat = fs.lstatSync(p);
     if (marker && path.basename(p) === marker) marked = true;
     count++;
-    // The clock is read every 256 entries: cheap, yet a single huge directory cannot run past the deadline.
+    // Sample the clock during traversal; report also bounds directory enumeration.
     if (count > maxEntries) throw new BudgetError("entries");
     if ((count & 255) === 0 && performance.now() > deadline) throw new BudgetError("time");
     newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs);
     if (stat.isDirectory()) {
-      for (const name of fs.readdirSync(p).sort()) {
+      // Close the directory before descending so deep trees don't consume one descriptor per level.
+      const names = boundDirectoryReads ? directoryNames(p, deadline) : fs.readdirSync(p).sort();
+      for (const name of names) {
         if (ignored?.(name)) { skipped = true; continue; }
         visit(path.join(p, name));
       }
@@ -70,9 +88,18 @@ const KNOWN_CACHES = [
   "Library/Developer/Xcode/DerivedData", "node_modules", "DerivedData", "npm", "pnpm", "yarn", "cache"
 ];
 
-function measurement(item) {
-  try { return { path: item, ...walk(item) }; }
-  catch (e) { return { path: item, bytes: null, error: e.code || e.message }; }
+const DEFAULT_REPORT_BUDGET_S = 10;
+
+function measurement(item, deadline) {
+  try {
+    if (performance.now() >= deadline) throw new BudgetError("time");
+    const result = walk(item, undefined, undefined, { deadline, boundDirectoryReads: true });
+    // A small walk or a single slow filesystem call may finish after the last periodic check.
+    if (performance.now() >= deadline) throw new BudgetError("time");
+    return { path: item, ...result };
+  } catch (e) {
+    return { path: item, bytes: null, error: e instanceof BudgetError ? "incomplete: report time budget reached" : e.code || e.message };
+  }
 }
 
 // Same rule as machine/env.zsh: nonempty Claude ID wins, including when rejected. IDs need 12+ ASCII
@@ -134,6 +161,10 @@ export function report(env = process.env, { check = false } = {}) {
   // The check path reads the small home inventory, but never scans or sizes storage.
   if (check)
     return { mode: c.mode, root: c.root, drives: [], roots: [], routing, caches: [], homes, errors: c.conf.errors };
+  const rawBudget = env.CLEAN_DEV_REPORT_BUDGET_S;
+  const seconds = rawBudget === undefined || rawBudget === "" ? NaN : Number(rawBudget);
+  const budgetMs = seconds * 1000;
+  const deadline = performance.now() + (Number.isFinite(budgetMs) && budgetMs >= 0 ? budgetMs : DEFAULT_REPORT_BUDGET_S * 1000);
   const known = new Set();
   for (const base of [c.home, c.conf.mountPoint].filter(Boolean)) for (const relative of KNOWN_CACHES) {
     const item = path.join(base, relative);
@@ -145,16 +176,19 @@ export function report(env = process.env, { check = false } = {}) {
   return { mode: c.mode, root: c.root,
     drives: [{ name: "internal", path: c.home, free: freeBytes(c.home) },
       { name: "external", path: c.conf.mountPoint, free: c.mounted ? freeBytes(c.conf.mountPoint) : null }],
-    roots: [measurement(c.conf.internalRoot), measurement(c.conf.externalCache)],
-    routing, caches: [...known].sort().map(measurement), homes, errors: c.conf.errors };
+    roots: [measurement(c.conf.internalRoot, deadline), measurement(c.conf.externalCache, deadline)],
+    routing, caches: [...known].sort().map((item) => measurement(item, deadline)), homes, errors: c.conf.errors };
 }
 
-export function reportText(result) {
+export function reportText(result, { width } = {}) {
+  const measurements = [
+    ...result.drives.map((d) => ({ label: `${d.name} free`, value: `${formatBytes(d.free)} (${d.path})` })),
+    ...result.roots.map((r) => ({ label: "root", value: `${formatBytes(r.bytes)}${r.error ? ` (${r.error})` : ""} (${r.path})` })),
+    ...result.caches.map((r) => ({ label: "cache outside root", value: `${formatBytes(r.bytes)}${r.error ? ` (${r.error})` : ""} (${r.path})` }))
+  ];
   return [`mode: ${result.mode}; root: ${result.root}`,
-    ...result.drives.map((d) => `${d.name} free: ${d.free ?? "unavailable"} bytes (${d.path})`),
-    ...result.roots.map((r) => `root: ${r.path}; ${r.bytes ?? "unknown"} bytes${r.error ? ` (${r.error})` : ""}`),
+    ...formatRows(measurements, { width }),
     ...result.routing.map((r) => `routing: ${r.name}=${r.value} (${r.reason})`),
-    ...result.caches.map((r) => `cache outside root: ${r.path}; ${r.bytes ?? "unknown"} bytes`),
     ...(result.homes.length ? [
       `agent homes: ${result.homes.filter((h) => h.version === VERSION).length}/${result.homes.length} current (${VERSION})`,
       ...result.homes.filter((h) => h.version !== VERSION || h.runningOlder).map((h) =>

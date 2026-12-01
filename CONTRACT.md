@@ -21,11 +21,11 @@ Usage: clean-development <command>
 
 No arguments, or any help alias anywhere in the arguments, prints usage before validation or policy reads. Unknown commands and unsupported arguments fail, except that the hook form ignores trailing arguments. The hook form remains shipped and is used by the installed shim.
 
-Report inventories both roots, drive free bytes, escaped caches and routing errors. Its check flag checks routing and policy only, with empty drives, roots and caches arrays. Full report measurements can take longer than cleanup's cooperative budget.
+Report inventories both roots, drive free bytes, escaped caches and routing errors. Its check flag checks routing and policy only, with empty drives, roots and caches arrays. All full-report size walks share the `CLEAN_DEV_REPORT_BUDGET_S` deadline. When it expires, the affected paths have `bytes: null` and `error: "incomplete: report time budget reached"`. Completed measurements retain their counts and sizes. A full report with incomplete measurements still exits 0. The budget is cooperative and cannot interrupt a blocked filesystem call.
 
 Cleanup previews candidate folders. Apply rescans with the same scope and approves only a complete list with the same ID. Skip values are unique positive row numbers within that list, comma-separated and valid only with apply. Worktree candidates must be clean and merged. A scoped worktree must share the target checkout's Git common directory. The primary checkout must either be in the configured repository roots or be the explicitly scoped project. Jobs must carry `.done` and their repository name must have unambiguous ownership. Scoped cleanup can also offer build and dependency folders declared by a valid project configuration and resolving to a configured cache. Git-related checkout declarations are checked for opt-out. Another owner's overlapping claim or unreadable declaration can protect a folder. Unknown-owner cache and scratch folders are ineligible in both modes.
 
-Items are moved to the Trash on their own volume. The synced `MANIFEST.txt` records original paths. Apply JSON supplies the destination for each item. Linked worktrees use Git's native move, which keeps their registration. To restore a worktree, move it back with `git worktree move` from its repository, then verify it with `git status` at its restored path. Git can refuse an unsupported checkout. Cleanup applies no repository-wide pruning.
+Items are moved to the Trash on their own volume. The synced `MANIFEST.txt` records original paths. Apply text and JSON supply the original path, Trash destination and manifest for completed moves, including when a later row fails. Apply text distinguishes an empty list from items skipped by request. Linked worktrees use Git's native move, which keeps their registration. To restore a worktree, move it back with `git worktree move`, then verify it with `git status` at its restored path. Git can refuse an unsupported checkout. Cleanup applies no repository-wide pruning.
 
 Cleanup and full reports hold a machine-wide `flock` on `scan.lock` in the state folder for the life of the process. When the lock is busy or `/usr/bin/lockf` is unavailable, they exit 75. `report --check` is lock-free. On macOS, cleanup and full reports run once under `/usr/sbin/taskpolicy -b` when available. The parent process relays output, status and SIGINT, SIGTERM and SIGHUP, and exits 128 plus the signal number if the child dies to a signal.
 
@@ -175,10 +175,10 @@ Open Claude and Codex sessions using this command reach the newly activated runt
 ## Hook context
 
 ```text
-clean-development: mode=<mode>; root=<root>; free=<N GB|unknown>
+clean-development: mode=<mode>; root=<root>; free=<N GiB|Unavailable>
 ```
 
-Low space no longer adds an offer (1.1.2; 1.0.3 to 1.1.1 appended `; cleanup available: ask to review candidates`, which invited every new chat to scan at once). Invalid policy adds `; storage.conf problems: using internal defaults`. Layout findings from the cheap checks (top-level entries, README drift and Git repositories at most two levels deep; no size scan or idle walk) add `; layout: <N> finding(s), run clean-development layout --check` (1.1.0). Unexpected context failure uses `clean-development: storage context unavailable`. Stop, session-end and unrecognised event/harness combinations return 0 silently. The stable shim uses the installed CLI's hook form; it also returns 0 silently if its runtime or CLI is missing.
+The 2.1 context labels binary gibibytes as `GiB` and uses `Unavailable` when free space cannot be read. The one-line JSON envelope is unchanged. Low space adds no offer (since 1.1.2). Invalid policy adds `; storage.conf problems: using internal defaults`. Layout findings from the cheap checks (top-level entries, README drift and Git repositories at most two levels deep; no size scan or idle walk) add `; layout: <N> finding(s), run clean-development layout --check` (1.1.0). Unexpected context failure uses `clean-development: storage context unavailable`. Stop, session-end and unrecognised event/harness combinations return 0 silently. The stable shim uses the installed CLI's hook form; it also returns 0 silently if its runtime or CLI is missing.
 
 ## Install layout
 
@@ -221,6 +221,7 @@ These inputs can be supplied by the user, host or agent. Some inherited routing 
 
 | Variable | Meaning |
 | --- | --- |
+| CLEAN_DEV_REPORT_BUDGET_S | Shared time budget in seconds for the size measurements in a full report. Default 10 seconds. Set a finite, non-negative number. Zero skips size measurement. |
 | CLEAN_DEV_CLEANUP_BUDGET_S | Whole-run time budget of `cleanup` in seconds (1.1.2). Default 300; a value that is not a number of at least 0 means the default. Past it the preview stops with `incomplete: time budget reached`. |
 | CLEAN_DEV_CLEANUP_MAX_ENTRIES | Largest candidate `cleanup` measures, in entries (1.1.2). Default 500000; a larger one is skipped. |
 | CLEAN_DEV_TASKPOLICY | Path of the macOS `taskpolicy` tool that `cleanup` and `report` re-run themselves under (1.1.2). Default `/usr/sbin/taskpolicy`. |

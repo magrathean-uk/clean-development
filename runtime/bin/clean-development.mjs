@@ -89,6 +89,7 @@ async function main(argv) {
     process.stdout.write(usage); return 0;
   }
   const [command, ...args] = argv;
+  const width = process.stdout.isTTY ? process.stdout.columns : undefined;
   if (command === "version") { options(args, []); console.log(VERSION); return 0; }
   if (command === "hook") {
     process.argv = [process.argv[0], process.argv[1], ...args];
@@ -100,7 +101,7 @@ async function main(argv) {
     const check = opts["--check"];
     const run = () => {
       const result = report(process.env, { check });
-      console.log(opts["--json"] ? JSON.stringify(result, null, 2) : reportText(result));
+      console.log(opts["--json"] ? JSON.stringify(result, null, 2) : reportText(result, { width }));
       return check && (result.routing.length || result.errors.length) ? 1 : 0;
     };
     // --check never sizes storage: no lock and no re-exec.
@@ -118,12 +119,12 @@ async function main(argv) {
     return await (relay(argv) ?? locked(() => {
       if (opts["--apply"] !== undefined) {
         const result = applyCleanup(process.env, { id: opts["--apply"], skip: opts["--skip"], project: opts["--project"] });
-        const text = opts["--json"] ? JSON.stringify(result, null, 2) : applyText(result);
+        const text = opts["--json"] ? JSON.stringify(result, null, 2) : applyText(result, { skipped: opts["--skip"]?.split(",").length, width });
         if (result.status === 3) console.error(text); else console.log(text);
         return result.status;
       }
       const result = cleanup(process.env, { project: opts["--project"] });
-      console.log(opts["--json"] ? JSON.stringify(result, null, 2) : cleanupText(result)); return 0;
+      console.log(opts["--json"] ? JSON.stringify(result, null, 2) : cleanupText(result, { project: opts["--project"], width })); return 0;
     }));
   }
   if (command === "layout") {

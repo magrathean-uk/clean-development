@@ -7,6 +7,7 @@ import { BudgetError, context, inside, realPath, walk } from "./report.mjs";
 import { freeBytes } from "./storage.mjs";
 import { KEEP_MARKER, ignoreMatcher, keepFolders, markedKeep } from "./layout.mjs";
 import { interpretConfig } from "./project.mjs";
+import { formatBytes, formatRows } from "./format.mjs";
 
 const DAY = 86400000;
 const overlaps = (a, b) => inside(a, b) || inside(b, a);
@@ -330,9 +331,15 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
   return { mode: c.mode, root: c.root, items: selected, skipped, id };
 }
 
-export function cleanupText(result) {
-  return [...result.items.map((r, i) => `${i + 1}. (${r.kind}) ${r.path}\t${r.bytes} bytes\t${r.reason}`),
-    ...result.skipped, result.incomplete ? "incomplete: time budget reached" : `list: ${result.id}`].join("\n");
+export function cleanupText(result, { project, width } = {}) {
+  const rows = result.items.flatMap((item, index) => [
+    `${index + 1}. ${item.path}`,
+    ...formatRows([{ label: "size", value: formatBytes(item.bytes) }, { label: "reason", value: item.reason }], { width })
+  ]);
+  return [project ? `scope: ${realPath(project)}` : "scope: discovered projects",
+    ...rows, ...result.skipped,
+    ...(!result.incomplete && !result.items.length ? ["No eligible cleanup candidates in this scope."] : []),
+    result.incomplete ? "incomplete: time budget reached" : `list: ${result.id}`].join("\n");
 }
 
 function trashFor(item, c) {
@@ -487,10 +494,23 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
     volumes: [...groups.values()].filter((g) => g.moved).map((g) => ({ path: g.volume, bytes: g.bytes, free: freeBytes(g.volume) })) };
 }
 
-export function applyText(result) {
+export function applyText(result, { skipped = 0, width } = {}) {
   if (result.error) return result.error;
-  return [`moved: ${result.moved.length} items, ${result.bytes} bytes`,
-    ...result.volumes.flatMap((v) => [`volume: ${v.path}; moved: ${v.bytes} bytes`, `free: ${v.path}; ${v.free ?? "unavailable"} bytes`]),
-    "Space returns when the Trash is emptied; you empty the Trash.",
-    ...result.failed.map((f) => `failed: ${f.path} (${f.error})`)].join("\n");
+  const manifests = [...new Set(result.moved.map((item) => item.manifest))];
+  return [`moved: ${result.moved.length} ${result.moved.length === 1 ? "item" : "items"}, ${formatBytes(result.bytes)}`,
+    ...(result.failed.length ? [`errors reported: ${result.failed.length}`] : []),
+    ...(skipped ? [`skipped by request: ${skipped} ${skipped === 1 ? "item" : "items"}`] : []),
+    ...(!result.moved.length && !skipped && !result.failed.length ? ["No candidates were selected."] : []),
+    ...result.volumes.flatMap((volume) => [`volume: ${volume.path}`, ...formatRows([
+      { label: "volume moved", value: formatBytes(volume.bytes) },
+      { label: "free", value: formatBytes(volume.free) }
+    ], { width })]),
+    ...result.moved.flatMap((item) => formatRows([
+      { label: "original", value: item.path }, { label: "Trash", value: item.destination }
+    ], { width })),
+    ...formatRows(manifests.map((file) => ({ label: "manifest", value: file })), { width }),
+    ...(result.moved.some((item) => item.kind !== "a") ? ["To restore a folder, move the folder from Trash back to its original path."] : []),
+    ...(result.moved.some((item) => item.kind === "a") ? ['To restore a worktree, run git -C "<Trash path>" worktree move "<Trash path>" "<original path>".'] : []),
+    ...(result.moved.length ? ["Space returns when the Trash is emptied."] : []),
+    ...result.failed.map((entry) => `error: ${entry.path} (${entry.error})`)].join("\n");
 }

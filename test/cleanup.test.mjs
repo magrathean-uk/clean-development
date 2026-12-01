@@ -416,15 +416,34 @@ test("apply CLI moves two volumes separately, skips rows, records manifests and 
     assert.ok(Math.abs(reported.free - Number(actual.bavail) * Number(actual.bsize)) < 64 * 1024 * 1024);
   }
   const text = applyText(result);
-  assert.match(text, /^moved: 2 items, 10 bytes\n/);
+  assert.match(text, /^moved: 2 items, 10 B\n/);
   assert.equal(text.split("\n").filter((line) => line.startsWith("free:")).length, 2);
+  for (const item of result.moved) {
+    assert.ok(text.includes(`original: ${item.path}\n`));
+    assert.ok(text.includes(`Trash: ${item.destination}\n`));
+    assert.ok(text.includes(`manifest: ${item.manifest}\n`));
+  }
+  assert.match(text, /move the folder from Trash back to its original path/);
   assert.match(text, /Space returns when the Trash is emptied/);
   const empty = JSON.parse(cli(s, ["cleanup", "--project", project, "--json"]).stdout);
   const before = snapshot(s.root);
   const textRun = cli(s, ["cleanup", "--project", project, "--apply", empty.id, "--skip", "1"]);
   assert.equal(textRun.status, 0, textRun.stderr);
-  assert.match(textRun.stdout, /^moved: 0 items, 0 bytes\n/);
+  assert.match(textRun.stdout, /^moved: 0 items, 0 B\n/);
+  assert.match(textRun.stdout, /^skipped by request: 1 item$/m);
+  assert.doesNotMatch(textRun.stdout, /No candidates/);
   assert.deepEqual(snapshot(s.root), before);
+  const emptyProject = claim(s, "empty", {});
+  const emptyList = JSON.parse(cli(s, ["cleanup", "--project", emptyProject, "--json"]).stdout);
+  const emptyRun = cli(s, ["cleanup", "--project", emptyProject, "--apply", emptyList.id]);
+  assert.equal(emptyRun.status, 0, emptyRun.stderr);
+  assert.match(emptyRun.stdout, /No candidates were selected/);
+  assert.doesNotMatch(emptyRun.stdout, /skipped by request/);
+
+  const original = text.split("\n").find((line) => line.startsWith("original: ")).slice("original: ".length);
+  const destination = text.split("\n").find((line) => line.startsWith("Trash: ")).slice("Trash: ".length);
+  fs.renameSync(destination, original);
+  assert.equal(fs.readFileSync(path.join(original, "nested", "file"), "utf8"), "12345");
 });
 
 test("missing and mismatched ids refuse with exit 3 and no writes", () => {
@@ -504,6 +523,11 @@ test("cross-device and permission rename failures retain originals, copy nothing
     const manifest = fs.readFileSync(path.join(group, "MANIFEST.txt"), "utf8");
     assert.equal(manifest.split("\n").filter(Boolean).length, 1);
     assert.ok(!manifest.includes(JSON.stringify(item)));
+    const text = applyText(result);
+    assert.ok(text.includes(`original: ${other}\n`));
+    assert.ok(text.includes(`Trash: ${result.moved[0].destination}\n`));
+    assert.ok(text.includes(`manifest: ${result.moved[0].manifest}\n`));
+    assert.ok(text.includes(`error: ${item} (${code})`));
     console.log(`negative rename: ${applyText(result).split("\n").at(-1)}`);
     const retry = apply(s, { id: cleanup(s.env, { now }).id, now });
     assert.equal(retry.status, 0);
@@ -552,6 +576,7 @@ test("worktree move and restore preserves status, branch and an unavailable sibl
     assert.equal(result.status, 0, JSON.stringify(result.failed));
     assert.equal(result.moved.length, 1);
     const moved = result.moved[0].destination;
+    assert.match(applyText(result), /git -C "<Trash path>" worktree move/);
     assert.equal(fs.readFileSync(path.join(moved, "tracked"), "utf8"), "original fixture bytes\n");
     assert.equal(git(s, moved, "status", "--porcelain"), "");
     assert.equal(git(s, moved, "symbolic-ref", "--short", "HEAD"), "merged");
@@ -616,6 +641,10 @@ test("worktree failure after a Git move retains the recovery manifest", () => {
   assert.equal(result.moved.length, 1);
   const moved = result.moved[0];
   assert.match(result.failed[0].error, /git worktree move failed/);
+  const text = applyText(result);
+  assert.match(text, /^moved: 1 item, [^\n]+\nerrors reported: 1\n/);
+  assert.ok(text.includes(`Trash: ${moved.destination}\n`));
+  assert.ok(text.includes(`error: ${item} (git worktree move failed`));
   assert.ok(fs.readFileSync(moved.manifest, "utf8").includes(JSON.stringify(item)));
   assert.equal(git(s, moved.destination, "status", "--porcelain"), "");
   git(s, moved.destination, "worktree", "move", moved.destination, item);

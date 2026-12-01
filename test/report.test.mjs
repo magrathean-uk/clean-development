@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { cli, mk, sim } from "./helpers.mjs";
+import { cli, mk, runtime, sim } from "./helpers.mjs";
 import { report, reportText } from "../runtime/lib/report.mjs";
+import { formatBytes, formatGiB } from "../runtime/lib/format.mjs";
 import { VERSION } from "../runtime/lib/conf.mjs";
 
 const CACHE_VARIABLES = [
@@ -157,13 +159,126 @@ test("report inventories both mode roots, drives and escaped caches without writ
     assert.ok(result.caches.some((c) => c.path.endsWith("Library/Caches/pip")));
     assert.ok(result.caches.some((c) => c.path.endsWith("Xcode/DerivedData")));
     if (mounted) assert.ok(result.caches.some((c) => c.path === path.join(s.vol, ".cache")));
-    assert.match(reportText(result), /internal free: \d+ bytes/);
+    assert.match(reportText(result), /internal free: [\d,.]+ (?:B|KiB|MiB|GiB|TiB|PiB)/);
     assert.match(reportText(result), /external free:/);
     for (const args of [["report"], ["report", "--json"], ["report", "--check"]]) {
       const run = cli(s, args);
       assert.equal(run.status, 0, run.stderr);
     }
     assert.deepEqual(snapshot(s.root), before);
+  }
+});
+
+test("report marks measurements incomplete when its shared time budget expires", () => {
+  const s = sim(), env = { ...s.env, CLEAN_DEV_REPORT_BUDGET_S: "0" };
+  mk(path.join(s.int, "large", "file"), "12345");
+  for (let i = 0; i < 300; i++) mk(path.join(s.int, "large", `entry-${i}`), "x");
+  mk(path.join(s.ext, "large", "file"), "67890");
+  mk(path.join(s.home, ".npm", "file"), "cache data");
+  const result = report(env);
+  for (const item of [...result.roots, ...result.caches]) {
+    assert.equal(item.bytes, null, item.path);
+    assert.match(item.error, /incomplete.*time budget/i, item.path);
+    assert.ok(reportText(result).includes(item.path));
+    assert.ok(reportText(result).includes(item.error));
+  }
+  assert.ok(result.caches.some((item) => item.path === path.join(s.home, ".npm")));
+  const json = cli({ ...s, env }, ["report", "--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.ok([...parsed.roots, ...parsed.caches].every((item) => item.bytes === null && /incomplete.*time budget/.test(item.error)));
+  const text = cli({ ...s, env }, ["report"]);
+  assert.equal(text.status, 0, text.stderr);
+  assert.ok(text.stdout.includes(path.join(s.home, ".npm")));
+  assert.match(text.stdout, /incomplete: report time budget reached/);
+  const check = cli({ ...s, env }, ["report", "--check", "--json"]);
+  assert.equal(check.status, 0, check.stderr);
+  assert.deepEqual(JSON.parse(check.stdout).roots, []);
+  assert.deepEqual(JSON.parse(check.stdout).caches, []);
+});
+
+test("report does not report a small slow measurement as complete", () => {
+  const s = sim();
+  mk(path.join(s.int, "file"), "12345");
+  mk(path.join(s.ext, "file"), "67890");
+  const original = fs.opendirSync;
+  try {
+    fs.opendirSync = (item, ...args) => {
+      if (item === s.int) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      return original(item, ...args);
+    };
+    const result = report({ ...s.env, CLEAN_DEV_REPORT_BUDGET_S: "0.01" });
+    assert.deepEqual(result.roots.map((item) => item.bytes), [null, null]);
+    assert.ok(result.roots.every((item) => /incomplete.*time budget/.test(item.error)));
+  } finally { fs.opendirSync = original; }
+});
+
+test("report closes each directory before opening a nested directory", (t) => {
+  const s = sim();
+  mk(path.join(s.int, "one/two/three/file"), "12345");
+  const openDir = fs.opendirSync;
+  let open = 0;
+  t.mock.method(fs, "opendirSync", (item) => {
+    if (open) throw Object.assign(new Error("directory descriptor limit"), { code: "EMFILE" });
+    const dir = openDir(item);
+    open++;
+    return {
+      readSync: () => dir.readSync(),
+      closeSync() { dir.closeSync(); open--; }
+    };
+  });
+  const internal = report(s.env).roots[0];
+  assert.equal(internal.bytes, 5, internal.error);
+  assert.equal(internal.count, 5);
+  assert.equal(open, 0);
+});
+
+test("report cancellation releases the lock and its relayed child", { skip: process.platform !== "darwin" }, async () => {
+  const s = sim(), marker = path.join(s.root, "scan-started");
+  mk(path.join(s.int, "file"), "data");
+  const loader = mk(path.join(s.root, "slow.mjs"), `import fs from "node:fs";
+const original = fs.opendirSync;
+fs.opendirSync = (item, ...args) => {
+  if (item === ${JSON.stringify(s.int)}) {
+    fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8000);
+  }
+  return original(item, ...args);
+};\n`);
+  const taskpolicy = mk(path.join(s.root, "taskpolicy"), '#!/bin/sh\nshift\nexec "$@"\n');
+  fs.chmodSync(taskpolicy, 0o755);
+  const env = { ...s.env, CLEAN_DEV_BACKGROUND: "", CLEAN_DEV_TASKPOLICY: taskpolicy,
+    NODE_OPTIONS: `--import=${pathToFileURL(loader).href}` };
+  const child = spawn(process.execPath, [path.join(runtime, "bin", "clean-development.mjs"), "report", "--json"], {
+    cwd: s.root, env, stdio: ["ignore", "pipe", "pipe"]
+  });
+  let stdout = "", stderr = "", childPid;
+  child.stdout.on("data", (data) => { stdout += data; });
+  child.stderr.on("data", (data) => { stderr += data; });
+  const done = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code, signal) => resolve({ code, signal }));
+  });
+  try {
+    const until = Date.now() + 10000;
+    while (!fs.existsSync(marker)) {
+      if (Date.now() > until) throw new Error("report did not begin measuring");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    childPid = Number(fs.readFileSync(marker, "utf8"));
+    assert.notEqual(childPid, child.pid);
+    const lock = path.join(s.home, "dev/machine/state/clean-development/scan.lock");
+    const probe = () => spawnSync("/usr/bin/lockf", ["-k", "-s", "-t", "0", lock, "/usr/bin/true"]).status;
+    assert.equal(probe(), 75, "report holds the scan lock while measuring");
+    child.kill("SIGTERM");
+    assert.deepEqual(await done, { code: 143, signal: null });
+    assert.equal(stdout, "");
+    assert.equal(probe(), 0, `scan lock not released: ${stderr}`);
+    assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+    childPid = undefined;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (childPid) try { process.kill(childPid, "SIGKILL"); } catch { /* already exited */ }
   }
 });
 
@@ -252,6 +367,7 @@ test("report --check never scans caches or sizes roots; plain report still does"
   const guard = mk(path.join(s.root, "guard.mjs"), `import fs from "node:fs";
 const forbidden = () => { fs.writeFileSync(${JSON.stringify(marker)}, "called"); throw new Error("sizing forbidden"); };
 fs.readdirSync = forbidden;
+fs.opendirSync = forbidden;
 fs.statfsSync = forbidden;
 `);
   s.env.NODE_OPTIONS = `--import=${pathToFileURL(guard).href}`;
@@ -302,5 +418,34 @@ test("report gives no external free space for a same-device folder that is not a
   const s = sim({ mounted: true }); delete s.env.DEV_STORAGE_VOLUME_TEST;
   const external = report(s.env).drives.find((d) => d.name === "external");
   assert.equal(external.free, null);
-  assert.match(reportText(report(s.env)), /external free: unavailable/);
+  assert.match(reportText(report(s.env)), /external free: Unavailable/);
+});
+
+test("report text aligns terminal values, stacks narrow rows and preserves complete paths", () => {
+  assert.equal(formatBytes(1024 ** 4), "1 TiB");
+  assert.equal(formatGiB(1024 ** 3), "1.0 GiB");
+  assert.equal(formatGiB(10 * 1024 ** 3), "10 GiB");
+  assert.equal(formatGiB(null), "Unavailable");
+  const longPath = `/fixture/${"long-directory/".repeat(8)}cache`;
+  const result = {
+    mode: "internal", root: "/fixture/root",
+    drives: [{ name: "internal", free: 1024 ** 3, path: "/fixture" },
+      { name: "external", free: null, path: "/fixture/missing" }],
+    roots: [{ path: longPath, bytes: 1536 }], routing: [],
+    caches: [{ path: "/fixture/cache", bytes: null, error: "incomplete: report time budget reached" }],
+    homes: [], errors: []
+  };
+  const before = JSON.stringify(result);
+  const wide = reportText(result, { width: 80 });
+  assert.match(wide, /internal free:\s+1 GiB \(\/fixture\)/);
+  assert.match(wide, /external free:\s+Unavailable \(\/fixture\/missing\)/);
+  assert.ok(wide.includes(longPath));
+  assert.ok(wide.includes("incomplete: report time budget reached"));
+  const narrow = reportText(result, { width: 40 });
+  assert.match(narrow, /internal free:\n  1 GiB/);
+  assert.ok(narrow.includes(longPath));
+  const redirected = reportText(result);
+  assert.match(redirected, /internal free: 1 GiB \(\/fixture\)/);
+  assert.match(redirected, /root: 1\.5 KiB/);
+  assert.equal(JSON.stringify(result), before);
 });

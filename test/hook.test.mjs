@@ -100,7 +100,8 @@ test("low internal space adds no cleanup offer, in either mode", async () => {
   const s = sim({ mounted: true }); fs.appendFileSync(s.config, "INTERNAL_MIN_FREE_GB=100\n");
   const GB = 1024 ** 3;
   const text = (internalGB) => contextText(s.env, (p) => (p.startsWith(s.home) ? internalGB : 500) * GB);
-  assert.match(text(20), /mode=external.*free=500 GB$/);
+  assert.match(text(20), /mode=external.*free=500 GiB$/);
+  assert.match(contextText(s.env, () => null), /free=Unavailable$/);
   assert.doesNotMatch(text(20), /cleanup available/);
   assert.doesNotMatch(text(300), /cleanup available/);
 });
