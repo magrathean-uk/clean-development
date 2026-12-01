@@ -1,10 +1,10 @@
-// clean-development 2.0.1: storage.conf reader and machine paths. No dependencies.
+// clean-development 2.1.0: storage.conf reader and machine paths. No dependencies.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { strictlyBelow } from "./fsutil.mjs";
 
-export const VERSION = "2.0.1";
+export const VERSION = "2.1.0";
 
 export function homeDir(env = process.env) {
   const h = env.HOME && path.isAbsolute(env.HOME) ? env.HOME : os.homedir();

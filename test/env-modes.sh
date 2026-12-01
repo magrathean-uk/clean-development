@@ -176,6 +176,29 @@ ok P.presentnofake "$(get CLEAN_DEV_MODE DEV_STORAGE_VOLUME_TEST=present)" inter
 ok P.agentaway "$(get TMPDIR CLAUDE_CODE_SESSION_ID=$SID)" "$INT/scratch/$KEY/tmp"
 mv "$V/dev/cache.unplugged" "$V/dev/cache"
 ok P.agentback "$(get TMPDIR CLAUDE_CODE_SESSION_ID=$SID)" "$EXT/scratch/$KEY/tmp"
+# One long-lived shell holds its selected paths while newly started shells see loss and return.
+outage="$(z DEV_STORAGE_VOLUME_TEST=present CODEX_THREAD_ID=$TID /bin/zsh -c '
+  set -e
+  fresh() {
+    /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin DEV_STORAGE_VOLUME_TEST=present CODEX_THREAD_ID="$CODEX_THREAD_ID" \
+      /bin/zsh -c '\''print -r -- "$CLEAN_DEV_MODE|$DEVCACHE|$TMPDIR"'\''
+  }
+  cache="$1/dev/cache"
+  trap '\''[[ ! -d "$cache.unplugged" ]] || /bin/mv "$cache.unplugged" "$cache"'\'' EXIT
+  print -r -- "$CLEAN_DEV_MODE|$DEVCACHE|$TMPDIR"
+  /bin/mv "$cache" "$cache.unplugged"
+  fresh
+  print -r -- "$CLEAN_DEV_MODE|$DEVCACHE|$TMPDIR"
+  /bin/mv "$cache.unplugged" "$cache"
+  fresh
+' fixture "$V")"
+outage_rows=("${(@f)outage}")
+beforeOutage="external|$EXT|$EXT/scratch/$XKEY/tmp"
+ok P.inflight-start "${outage_rows[1]-missing}" "$beforeOutage"
+ok P.new-shell-away "${outage_rows[2]-missing}" "internal|$INT|$INT/scratch/$XKEY/tmp"
+ok P.inflight-retains "${outage_rows[3]-missing}" "$beforeOutage"
+ok P.new-shell-back "${outage_rows[4]-missing}" "$beforeOutage"
+print -rl -- "outage fixture (mode|cache root|agent TMPDIR)" "${outage_rows[@]}"
 
 # N both harness variables set keys on Claude; with CLAUDE_CODE_SESSION_ID blanked Codex's own thread id is used
 NS=bbbbbbbb-bbbb-4bbb-8bbb-aabbccddeeff; NT=019a2b3c-4d5e-7f60-8a9b-112233445566

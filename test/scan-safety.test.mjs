@@ -578,7 +578,7 @@ test("a candidate over the entry budget is skipped, not selected; the list stays
   const result = cleanup(env, { project: a, now });
   assert.deepEqual(paths(result), [small]);
   assert.ok(result.skipped.includes(`skipped: ${big} (too large to fingerprint within budget)`), result.skipped.join("\n"));
-  assert.match(cleanupText(result), /^1\. .*\nskipped: .*too large to fingerprint within budget\)\nlist: [0-9a-f]{12}\n?$/s);
+  assert.match(cleanupText(result), /^scope: discovered projects\n1\. .*\nskipped: .*too large to fingerprint within budget\)\nlist: [0-9a-f]{12}\n?$/s);
   assert.throws(() => walk(big, undefined, undefined, { maxEntries: 10 }), BudgetError);
   assert.equal(walk(small, undefined, undefined, { maxEntries: 10 }).count, 3);
 });
@@ -649,6 +649,6 @@ test("SessionStart text no longer offers cleanup, whatever the free space", asyn
   const s = sim({ mounted: true });
   fs.appendFileSync(s.config, "INTERNAL_MIN_FREE_GB=1000000000\n");
   const text = contextText(s.env, () => 1024 ** 3);
-  assert.match(text, /^clean-development: mode=external; root=.*; free=1\.0 GB/);
+  assert.match(text, /^clean-development: mode=external; root=.*; free=1\.0 GiB/);
   assert.doesNotMatch(text, /cleanup available/);
 });

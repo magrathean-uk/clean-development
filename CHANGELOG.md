@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0
+
+- Bound full storage measurements to a shared 10-second budget. Label unfinished measurements and retain exact bytes in JSON. The quick routing check still does no sizing.
+- Show cleanup scope, empty states, completed moves and the paths needed to restore them, including when another move fails.
+- Use binary size units, readable status words and width-aware layout in terminal output. The SessionStart JSON envelope and command exit codes are unchanged.
+- Document drive-loss recovery and provide a pinned install-and-undo walkthrough.
+
 ## 2.0.1
 
 - Escape backslashes and table separators in generated layout READMEs.

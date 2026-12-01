@@ -12,7 +12,7 @@
         "$schema": { "type": "string", "minLength": 1 },
         "schemaVersion": { "const": 2 },
         "enabled": { "type": "boolean", "default": true, "description": "false: cleanup never lists this repo's declared directories." },
-        "heavy": { "type": "boolean", "default": false, "description": "Large builds or downloads are normal here; the session-start message warns in internal mode." },
+        "heavy": { "type": "boolean", "default": false, "description": "Marks a project that normally needs large builds or downloads. The SessionStart message reports storage mode and free space." },
         "buildDirs": {
           "type": "array", "maxItems": 16, "uniqueItems": true,
           "description": "Repo-relative build output. `cleanup --project` lists only declared folders that resolve (for example through a symlink) into the internal or external cache root; `cleanup --apply` moves them after the user's yes. Declared folders also protect matching cache folders from the unclaimed-folder rows.",

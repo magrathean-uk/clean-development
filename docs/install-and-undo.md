@@ -1,0 +1,18 @@
+# Install and undo Clean Development
+
+This walkthrough uses the published 2.0.1 safety release on a configured Mac. If the workstation already uses Clean Development, the same rollback record restores its previous activation.
+
+```sh
+git clone --branch v2.0.1 --depth 1 https://github.com/magrathean-uk/clean-development.git
+cd clean-development
+./install.sh --dry-run --config
+./install.sh --config
+"$HOME/dev/machine/bin/clean-development" version
+"$HOME/dev/machine/bin/clean-development" report --check
+```
+
+Check that the dry run says `preview`, the installation says `committed` and the version is `2.0.1`. Its output names the rollback record under `~/dev/machine/runtime/clean-development/rollback/`. If you add the shell-source line from the install guide, keep track of where you added it.
+
+To undo the install, run the command in that record. It points to the installed installer and works after the source checkout has moved. Check for `rolled-back`. On a first install the CLI and managed shim are removed and existing hook settings are restored. After an upgrade the CLI should show the previous version. Remove the shell-source line you added if you are undoing a first install, then start a new shell.
+
+We rehearsed this in fabricated Mac homes in both routing modes. The earlier hooks and shell behaviour were restored, and the cache data and immutable release directories stayed available.

@@ -483,8 +483,8 @@ test("contract hook command, envelope and context branches", () => {
     equalSet(Object.keys(data), ["hookSpecificOutput"], "hook envelope");
     equalSet(Object.keys(data.hookSpecificOutput), ["hookEventName", "additionalContext"], "hook output");
     assert.equal(data.hookSpecificOutput.hookEventName, "SessionStart");
-    assert.equal(fence(source(), "Hook context").trim(), "clean-development: mode=<mode>; root=<root>; free=<N GB|unknown>");
-    assert.match(data.hookSpecificOutput.additionalContext, new RegExp(`^clean-development: mode=internal; root=${s.int.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; free=(?:[0-9.]+ GB|unknown)$`));
+    assert.equal(fence(source(), "Hook context").trim(), "clean-development: mode=<mode>; root=<root>; free=<N GiB|Unavailable>");
+    assert.match(data.hookSpecificOutput.additionalContext, new RegExp(`^clean-development: mode=internal; root=${s.int.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; free=(?:[0-9.]+ GiB|Unavailable)$`));
     assert.deepEqual(snapshot(s.root), before);
     fs.appendFileSync(s.config, "\nINTERNAL_MIN_FREE_GB=999999999\n");
     // 1.1.2: low space no longer adds a cleanup offer (every chat acted on it at once).

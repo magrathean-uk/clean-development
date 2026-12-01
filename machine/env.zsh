@@ -1,4 +1,4 @@
-# Clean Development 2.0.1 environment routing for macOS.
+# Clean Development 2.1.0 environment routing for macOS.
 # Loaded by EVERY zsh through ~/.zshenv (interactive or not, login or not; agent tool shells included), again at the end
 # of ~/.zprofile (path_helper reorders PATH in login shells), and sourced by bash 3.2 scripts.
 # Known limit: bash has no fork-free device check, so a stale mount directory on its parent's device that holds a real
@@ -44,7 +44,7 @@
 
 export DEV="$HOME/dev"
 export DEVMACHINE="$DEV/machine"
-export CLEAN_DEV_VERSION=2.0.1
+export CLEAN_DEV_VERSION=2.1.0
 
 # ---- storage.conf (defaults first; the file may override every key) -------------------------------------------
 # The accepted key set matches the runtime's reader, so one file stays valid for both. Only the path keys route here;

@@ -3,7 +3,7 @@ name: clean-development
 description: Storage placement and cleanup guidance for configured macOS development workstations. Use before builds with chosen output paths, VM, container or simulator work, copies between volumes, cleanup offers, large downloads or model pulls, or questions about disk space and file placement.
 ---
 
-# Clean Development 2.0.1
+# Clean Development 2.1.0
 
 Run `clean-development version` before relying on a command. Commands: `report`, `cleanup`, `layout`. The only hook is a SessionStart line.
 
