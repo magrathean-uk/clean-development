@@ -85,8 +85,8 @@ fs.renameSync = (from, to) => {
   return rename(from, to);
 };\n`);
   s.env.NODE_OPTIONS = `--import=${pathToFileURL(clock).href}`;
-  s.env.CLEAN_DEV_WORK = path.join(s.home, "dev/machine");
-  s.candidate = path.join(s.env.CLEAN_DEV_WORK, "jobs/contract/done");
+  // Unmounted fixture without DEV_EXTERNAL: the policy's work root is M.
+  s.candidate = path.join(s.home, "dev/machine", "jobs/contract/done");
   mk(path.join(s.candidate, ".done"));
   mk(path.join(s.candidate, "file"), "12345");
   return s;
@@ -180,9 +180,11 @@ function checkInputContract(text, files) {
   for (const [name, value] of settings) {
     const field = Object.hasOwn(defaults, name) ? name : name.toLowerCase().replace(/_([a-z])/g, (_, c) => c.toUpperCase());
     assert.ok(Object.hasOwn(defaults, field), `contract storage default field: ${name}`);
-    const expanded = value.replaceAll("${EXTERNAL_VOLUME}", defaults.externalVolume)
+    // "none" documents an empty list; list values compare as space-separated text.
+    const expanded = value === "none" ? "" : value.replaceAll("${EXTERNAL_VOLUME}", defaults.externalVolume)
       .replaceAll("${EXTERNAL_ROOT}", defaults.externalRoot).replaceAll("$HOME", home);
-    assert.equal(expanded, String(defaults[field]), `contract storage default: ${name}`);
+    const actual = defaults[field] instanceof Set || Array.isArray(defaults[field]) ? [...defaults[field]].join(" ") : String(defaults[field]);
+    assert.equal(expanded, actual, `contract storage default: ${name}`);
   }
 
   const reads = new Set();
@@ -208,7 +210,7 @@ function checkInputContract(text, files) {
     assert.ok(variables.has(name) || exports.has(name), `contract user variables: undocumented ${name}`);
   }
   for (const name of variables) assert.ok(reads.has(name), `contract user variables: unread ${name}`);
-  assert.match(section(text, "Compatibility"), /Every 1\.x release keeps every item in this contract\. Removing or renaming a contract item requires 2\.0\./,
+  assert.match(section(text, "Compatibility"), /Version 2 retains the 1\.x command and installer entry points\. Its preview only grants move authority to the eligible rows described above\./,
     "contract compatibility rule");
 }
 
@@ -251,8 +253,8 @@ test("contract input inventory rejects missing and unread entries", () => {
   reject("unknown storage read", () => checkInputContract(text, { ...files, "runtime/lib/conf.mjs": files["runtime/lib/conf.mjs"].replace("const v = parsed.values;", 'const v = parsed.values; if (v["FUTURE_STORAGE"]) warnings.push("future");') }), /undocumented FUTURE_STORAGE/);
   reject("unread storage key", () => checkInputContract(text.replace("| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models |", "| MISSING_ROOT | none | Unused. |\n| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models |"), files), /unread MISSING_ROOT/);
   reject("extra ignored key", () => checkInputContract(text.replace("### Ignored\n", "### Ignored\n`MISSING_STORAGE` "), files), /contract ignored storage keys/);
-  reject("storage default", () => checkInputContract(text.replace("| INTERNAL_MIN_FREE_GB | 40 |", "| INTERNAL_MIN_FREE_GB | 41 |"), files), /contract storage default: INTERNAL_MIN_FREE_GB/);
-  reject("compatibility", () => checkInputContract(text.replace("requires 2.0.", "requires a later release."), files), /contract compatibility rule/);
+  reject("storage default", () => checkInputContract(text.replace("| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models |", "| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/modelz |"), files), /contract storage default: MODELS_ROOT/);
+  reject("compatibility", () => checkInputContract(text.replace("Version 2 retains the 1.x", "Version 2 removes the 1.x"), files), /contract compatibility rule/);
 });
 
 // Parser boundary tests also make accidental table/fence omissions fail clearly.
@@ -314,6 +316,11 @@ test("contract exit codes from success, failure and retry fixture runs", () => {
   for (const args of [["unknown"], ["version", "--unknown"], ["cleanup", "--project"], ["cleanup", "--skip", "1"]]) expect(cli(s, args), 2);
   expect(cli(s, ["cleanup", "--apply"]), 3, /needs a list id/);
   expect(cli(s, ["cleanup", "--apply", "wrong"]), 3, /list changed or id does not match/);
+  // 1.1.2: a second heavy run finds the machine-wide lock held (here: a lockf that reports it held), or no lockf.
+  const heldLockf = mk(path.join(s.root, "held-lockf"), "#!/bin/sh\nexit 75\n");
+  fs.chmodSync(heldLockf, 0o755);
+  expect(cli({ ...s, env: { ...s.env, CLEAN_DEV_LOCKF: heldLockf } }, ["cleanup"]), 75, /^clean-development: busy$/m);
+  expect(cli({ ...s, env: { ...s.env, CLEAN_DEV_LOCKF: path.join(s.root, "absent") } }, ["report"]), 75, /refusing to run unlocked/);
   const moving = cleanupFixture(), list = json(cli(moving, ["cleanup", "--json"]));
   moving.env.CONTRACT_FAIL_MOVE = moving.candidate;
   expect(cli(moving, ["cleanup", "--apply", list.id, "--json"]), 1, /EXDEV/);
@@ -389,6 +396,9 @@ test("contract cleanup JSON includes preview, move, failure and refusal branches
   mk(path.join(s.home, "dev/source/broken/.clean-development.json"), "{bad");
   result = json(cli(s, ["cleanup", "--json"]));
   assert.ok(result.skipped.length); samples.preview.push(result);
+  // An incomplete preview (1.1.2) has no id.
+  const incomplete = json(cli({ ...s, env: { ...s.env, CLEAN_DEV_CLEANUP_BUDGET_S: "0" } }, ["cleanup", "--json"]));
+  assert.equal(incomplete.id, null); samples.preview.push(incomplete);
   checkShapes(samples);
 });
 
@@ -410,6 +420,8 @@ test("contract routing export inventory and values in fixture shells", () => {
         case "CLEAN_DEV_MODE": expected = mounted ? "external" : "internal"; break;
         case "CLEAN_DEV_STAMP": expected = `${mounted ? "external" : "internal"}|${R}|${agent ? key : ""}`; break;
         case "CLEAN_DEV_WORK": expected = mounted ? path.join(s.vol, "dev") : M; break;
+        case "DEV_EXTERNAL": expected = path.join(s.vol, "dev"); break;
+        case "CLEAN_DEV_LAYOUT_VARS": expected = ""; break;
         case "CLEAN_DEV_SCRATCH": expected = path.join(R, "scratch", key); break;
         case "TMPDIR": expected = agent ? path.join(R, "scratch", key, "tmp") : s.env.TMPDIR.startsWith("/Volumes/")
           ? spawnSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).stdout.trim() : s.env.TMPDIR; break;
@@ -475,7 +487,8 @@ test("contract hook command, envelope and context branches", () => {
     assert.match(data.hookSpecificOutput.additionalContext, new RegExp(`^clean-development: mode=internal; root=${s.int.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; free=(?:[0-9.]+ GB|unknown)$`));
     assert.deepEqual(snapshot(s.root), before);
     fs.appendFileSync(s.config, "\nINTERNAL_MIN_FREE_GB=999999999\n");
-    assert.match(json(hook(s, "session-start", harness)).hookSpecificOutput.additionalContext, /; cleanup available: ask to review candidates$/);
+    // 1.1.2: low space no longer adds a cleanup offer (every chat acted on it at once).
+    assert.doesNotMatch(json(hook(s, "session-start", harness)).hookSpecificOutput.additionalContext, /cleanup available/);
     fs.writeFileSync(s.config, "INVALID_KEY=1\n");
     assert.match(json(hook(s, "session-start", harness)).hookSpecificOutput.additionalContext, /; storage.conf problems: using internal defaults$/);
     assert.equal(json(hook({ ...s, env: { ...s.env, HOME: "/" } }, "session-start", harness)).hookSpecificOutput.additionalContext, "clean-development: storage context unavailable");
@@ -589,4 +602,15 @@ test("contract participates in the standalone document guard", () => {
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /CONTRACT.md:.*private-marketplace/);
   console.log("negative standalone: exit 1; CONTRACT.md: private-marketplace");
+});
+
+test("contract layout JSON includes checked and skipped roots, findings, info and notes", () => {
+  const s = fixture(false);
+  fs.appendFileSync(s.config, ['DEV_LAYOUT="source keep Code"', 'DEV_EXTERNAL_LAYOUT="lab keep Lab"', ""].join("\n"));
+  fs.mkdirSync(path.join(s.home, "dev/source"), { recursive: true });
+  fs.symlinkSync(path.join(s.home, "dev/source"), path.join(s.home, "dev/source-link"));
+  const result = json(cli(s, ["layout", "--check", "--json"]), 1);
+  assert.ok(result.notes.length && result.info.length && result.findings.length);
+  assert.deepEqual(result.roots.map((r) => r.checked), [true, false]);
+  checkShapes({ layout: [result], "layout-root": result.roots, "layout-finding": [...result.findings, ...result.info] });
 });

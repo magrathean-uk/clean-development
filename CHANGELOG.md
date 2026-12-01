@@ -1,5 +1,67 @@
 # Changelog
 
+## 2.0.1
+
+- Escape backslashes and table separators in generated layout READMEs.
+- Exercise isolated runtime fixtures on Ubuntu with the kernel's `flock` command. Configured macOS remains the supported workstation target.
+
+## 2.0.0
+
+- Cleanup validates project declarations before offering a move and checks project authority again before each move. Disabled projects, invalid input, overlapping claims and unknown cache or scratch owners cannot grant cleanup authority. Create a fresh preview after upgrading.
+- Moves clean, merged worktrees with Git, keeping their registration and leaving sibling worktrees alone. Use `git worktree move` to restore a worktree from the Trash.
+- Preserves hand-authored and edited layout READMEs. A managed README has a digest so the layout can refresh it when the placement rules change.
+- Documents deactivation from the recorded install receipt, including fresh installs and restoring shell startup settings.
+- Builds the public Git tree from the same versioned source as the installed runtime. The public tree excludes the four private lab harness files.
+
+## 1.1.2
+
+Cleanup is safe to run on a busy machine. On 27 November 2026 five overlapping whole-machine scans of a nearly full external drive made a Mac unusable.
+
+- `cleanup` (preview and `--apply`) and `report` (not `report --check`) hold one machine-wide kernel lock: a `flock` on `scan.lock` in the state folder, taken with `/usr/bin/lockf -s -t 0` on a descriptor the working process keeps, so the kernel drops it when that process ends and there is no stale lock. A second run exits 75 at once with `clean-development: busy`. Without lockf they refuse with exit 75; they never run unlocked. New exit code 75.
+- Repository enumeration includes symlinks to directories (one checkout per real path), for the `jobs/<name>` ambiguity and for claim protection, including `enabled: false` claims.
+- `cleanup --project DIR` is a real scope: only the worktrees whose git common directory (real path) is the project's own, its jobs under `jobs/<project folder name>` (skipped with a `skipped:` line when another repository has the same folder name) and its own claims listed; every project's claims still protect, so a folder another project claims is never listed. The unknown-owner builds and scratch sweep is skipped. Without `--project` the scan is whole-machine as before. Worktree `.git` files and claim files are read only when they are small regular files, so a FIFO cannot block a run.
+- Bounded work: a candidate over 500000 entries or 60 seconds is listed as `skipped: <path> (too large to fingerprint within budget)`. The whole run stops after `CLEAN_DEV_CLEANUP_BUDGET_S` seconds (default 300) with `incomplete: time budget reached`, no items and no `list:` line (JSON: `incomplete: true`, `id: null`), so an incomplete list can never be applied. The deadline is checked last, after sorting, overlap filtering and hashing, immediately before the id is returned. A candidate that contains a path skipped in the same run (budget or read error) is never listed.
+- The worktree check uses `git status --untracked-files=normal`, which does not recurse into untracked directories; any untracked or modified content still means not merged clean.
+- On macOS, `cleanup` and `report` re-run once under `/usr/sbin/taskpolicy -b` (background CPU and disk priority); without taskpolicy they run directly. The first process only relays: it registers its SIGINT, SIGTERM and SIGHUP handlers before it spawns taskpolicy, forwards them (one that arrives during startup is delivered right after the spawn), passes output and exit status through, exits 128 plus the signal number if the re-run dies by a signal, and never runs the operation itself.
+- `--apply <id>` rescans as before, now with the preview's scope, budgets and lock, and applies only when the rescan is complete and has the same id (otherwise exit 3, nothing moved). List ids are computed as in 1.1.1, so an unscoped preview awaiting approval stays valid across the upgrade. A scoped preview (`--project`) made by 1.1.1 listed more than 1.1.2 does (its scope was only the project's claims), so its id no longer matches the rescan and is refused with exit 3, nothing moved (fail-safe, kept on purpose): re-run a scoped preview made before 1.1.2.
+- The SessionStart line no longer adds `; cleanup available: ask to review candidates`, which invited every new chat to scan at once. `INTERNAL_MIN_FREE_GB` is still accepted and no longer used by the hook.
+- The skill tells agents to run cleanup only for their own project, with `--project`, at a milestone close or hand-over, one at a time machine-wide (busy means skip), and never alongside a mass `rm -rf`.
+- New version number so an install holding 1.1.1 accepts this release.
+
+## 1.1.1
+
+- The release digest ignores Finder `.DS_Store` files (the exact name, at every level), so a stray one in an installed release folder no longer makes the installer refuse it as a changed immutable release. The digest of a tree without `.DS_Store` files is unchanged, so recorded digests stay valid.
+- A new release never carries `.DS_Store` files: the staging copy leaves them out.
+- A new version number because the runtime and installer bytes change: an install that holds 1.1.0 accepts and activates this release instead of refusing it as a changed immutable release.
+
+## 1.1.0
+
+- The dev folder layout becomes policy data. Optional `storage.conf` keys declare the top-level folders of `~/dev` and of the external dev root, each with a class (keep, rebuild or scratch) and a purpose (`DEV_LAYOUT`, `DEV_EXTERNAL_LAYOUT`), plus ignored names (`DEV_IGNORE`, `DEV_EXTERNAL_IGNORE`), repository folders (`DEV_REPO_DIRS`), size-limited folders (`DEV_SIZE_DIRS`) and README placement rules (`DEV_RULE`). Without them nothing changes.
+- `clean-development layout --check [--json]` reports unknown top-level entries (symlinks into a declared folder are compatibility-link info), Git repositories outside the repository folders, oversized children of size-limited folders, worktrees and jobs idle for more than 14 days, and README files that differ from the generated text. Exit 0 clean, 1 with findings, 2 on error; an unmounted external volume is skipped with a note.
+- `clean-development layout --write-readmes` writes `README.md` into each root from the layout: folder, class, purpose and drive, then the placement rules.
+- The SessionStart line adds a short layout note when the cheap checks (top-level entries, README drift, repositories two levels deep) find something.
+- New `DEV_EXTERNAL` key and export: the external dev root, by default the volume's `dev` folder. Setting it selects the new work root, `CLEAN_DEV_WORK=$DEV_EXTERNAL/work` while the volume is mounted and writable, otherwise `~/dev/work`; without it the 1.0 rule is unchanged. A layout entry can name a `DEV_` variable that `env.zsh` exports as the folder's path. `EXTERNAL_ROOT` may sit below the dev root (for example `/Volumes/<name>/dev/machine`).
+- Cleanup never lists anything outside the cache roots and the work root, in or above a declared keep folder, or in, above or below a folder holding a `.clean-development-keep` file.
+- The work root is validated before use: a symlinked, non-directory or unwritable `work` folder, or a redirected folder above it, is never selected; with `DEV_EXTERNAL` set and no usable candidate, `CLEAN_DEV_WORK` is unset. The runtime derives the work root from the current policy, never from an inherited `CLEAN_DEV_WORK`.
+- `DEV_IGNORE` and `DEV_EXTERNAL_IGNORE` form one rule applied before any metadata read at every level of the layout check (size walk and link resolution included) and of cleanup, which neither lists nor reports a candidate under an ignored name and skips one that contains one.
+- Cleanup apply re-checks keep markers, keep folders, ignored names and the approved fingerprint immediately before each move and retracts the manifest line of a changed candidate.
+- Both `storage.conf` readers accept the same syntax: a `$` before anything other than a name or `${NAME}` is literal, layout values are literal text and a problem on a layout line never changes routing. `CLEAN_DEV_LAYOUT_VARS` lists the exported layout variables, so a removed entry's variable disappears on the next source.
+- In Bash, `env.zsh` requires the `.fseventsd` folder at the root of a real `/Volumes/<name>` mount point (the fork-free stand-in for zsh's device check), and both shells refuse a symlinked component on the external cache path, as the runtime does.
+- The 1.1.0 keys are unknown to 1.0.x readers, which then route internally: install 1.1.0 before adding them to `storage.conf`, and remove them before rolling back to 1.0.x.
+
+## 1.0.3
+
+- The session-start cleanup offer follows the internal disk's free space against `INTERNAL_MIN_FREE_GB`, whichever root is active, so external mode no longer hides a full internal disk.
+- `cleanup --project` never lists folders of a project whose `.clean-development.json` has `enabled: false`; those folders stay protected.
+- `report` gives no external free-space figure when the external path is not a mount point.
+- The schema and README describe what `cleanup --project` lists.
+- The installer removes its staging folder when an installation fails, and `install.sh --recover ID` removes the staging folder a killed installation left behind.
+- A new version number because these changes alter the runtime and installer bytes: an install that holds 1.0.2 accepts and activates this release instead of refusing it as a changed immutable release.
+
+## 1.0.2
+
+- `cleanup` offers an unclaimed per-chat folder (`c-` or `x-` plus 12 id characters, under `builds/` or `scratch/`) after 2 quiet days instead of 7, so the folders of ended chats stop piling up. Every other unclaimed folder (for example `builds/DerivedData` or `builds/shell`) keeps the 7-day age and the `quiet for 7 days` reason. Claimed folders, job folders, project build folders, the 24-hour minimum, `--apply` and the no-unlink rule are unchanged.
+
 ## 1.0.1
 
 - First public 1.x release. The internal 1.0.0 release added a field to the agent-home inventory that the 0.8.0 report rejected after a package rollback. This release restores the 0.8.0 line format and records restart reasons in a sidecar.

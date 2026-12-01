@@ -213,11 +213,25 @@ if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -c 1 2>/dev/null; then
   ok R.cached "$( ls $EXT/deps/pycache/**/pymod*.pyc(DN) 2>/dev/null | head -1 | grep -c pymod)" 1
 fi
 
-# U zsh checks mount identity (zstat, no fork): the fixture volume is a plain directory, so the strict switch routes
-#   it internal in zsh; bash 3.2 keeps the existence and write checks.
+# U mount identity, fork-free: the fixture volume is a plain directory (a stale mount point), so the strict switch routes
+#   it internal in zsh (zstat device check) and in bash 3.2 (no .fseventsd at the volume root). Bash accepts a volume
+#   root that has the .fseventsd folder macOS keeps on mounted writable volumes; zsh still compares devices.
 ok U.strictzsh "$(get CLEAN_DEV_MODE DEV_STORAGE_VOLUME_TEST=strict)" internal
 ok U.strictsession "$(get TMPDIR CLAUDE_CODE_SESSION_ID=$SID DEV_STORAGE_VOLUME_TEST=strict)" "$INT/scratch/$KEY/tmp"
-ok U.strictbash "$(z DEV_STORAGE_VOLUME_TEST=strict /bin/bash -c '. "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' 2>/dev/null)" external
+bmode() { z "$@" /bin/bash -c '. "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' 2>/dev/null; }
+ok U.strictbash "$(bmode DEV_STORAGE_VOLUME_TEST=strict)" internal
+mkdir "$V/.fseventsd"
+ok U.strictbash-fseventsd "$(bmode DEV_STORAGE_VOLUME_TEST=strict)" external
+ok U.strictzsh-fseventsd "$(get CLEAN_DEV_MODE DEV_STORAGE_VOLUME_TEST=strict)" internal
+rmdir "$V/.fseventsd"; ln -s "$sim" "$V/.fseventsd"
+ok U.strictbash-linked "$(bmode DEV_STORAGE_VOLUME_TEST=strict)" internal
+rm "$V/.fseventsd"
+# A redirected cache component routes internal in both shells, as the runtime refuses it.
+mv "$V/dev/cache" "$sim/real-cache"; ln -s "$sim/real-cache" "$V/dev/cache"
+ok U.linkedcache-zsh "$(get CLEAN_DEV_MODE)" internal
+ok U.linkedcache-bash "$(bmode)" internal
+rm "$V/dev/cache"; mv "$sim/real-cache" "$V/dev/cache"
+ok U.restored "$(bmode)" external
 
 # T CLEAN_DEV_WORK prefers a writable LAB_ROOT parent below the mount, then writable EXTERNAL_ROOT, else internal.
 cp "$H/dev/machine/storage.conf" "$sim/storage.conf.worktree.bak"

@@ -57,3 +57,25 @@ test("release digest rejects linked roots, linked entries and special files", ()
   assert.equal(result.status, 0, result.stderr);
   assert.throws(() => treeDigest(root), /contains a special file/);
 });
+
+test("release digest ignores Finder .DS_Store files at every level", () => {
+  const s = sim({ mounted: false }), root = path.join(s.root, "release");
+  mk(path.join(root, "data"), "bytes"); mk(path.join(root, "nested", "tool"), "#!/bin/sh\n");
+  const bundled = mk(path.join(s.root, "installer.mjs"), "installer");
+  const before = treeDigest(root), withBundled = treeDigest(root, [bundled]);
+  mk(path.join(root, ".DS_Store"), "finder root"); mk(path.join(root, "nested", ".DS_Store"), "finder nested");
+  assert.equal(treeDigest(root), before);
+  assert.equal(treeDigest(root, [bundled]), withBundled);
+  mk(path.join(root, ".DS_Store.bak"), "not finder"); assert.notEqual(treeDigest(root), before, "only the exact name is ignored");
+  assert.throws(() => treeDigest(root, [mk(path.join(s.root, "x", ".DS_Store"), "bundled")]), /duplicate release entry: \.DS_Store/);
+});
+
+test("release digest ignores a .DS_Store that is not a regular file, but still refuses other special entries", () => {
+  const s = sim({ mounted: false }), root = path.join(s.root, "release");
+  mk(path.join(root, "data"), "bytes");
+  const before = treeDigest(root);
+  fs.symlinkSync(path.join(root, "data"), path.join(root, ".DS_Store"));
+  assert.equal(treeDigest(root), before);
+  fs.symlinkSync(path.join(root, "data"), path.join(root, "link"));
+  assert.throws(() => treeDigest(root), /symlink/);
+});

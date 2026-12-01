@@ -1,0 +1,7 @@
+#!/bin/sh
+# Test-only translation of the BSD lockf invocation used by the CLI.
+if [ "$#" -ne 4 ] || [ "$1" != -s ] || [ "$2" != -t ] || [ "$3" != 0 ] || [ "$4" != 3 ]; then
+  echo "linux-lockf fixture: unexpected arguments" >&2
+  exit 2
+fi
+exec flock --exclusive --nonblock --conflict-exit-code 75 3

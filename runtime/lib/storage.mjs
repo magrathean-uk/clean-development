@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { safeDirectory, sleepMs, strictlyBelow } from "./fsutil.mjs";
+import { lstatOrNull, safeDirectory, sleepMs, strictlyBelow } from "./fsutil.mjs";
 import { homeDir } from "./conf.mjs";
 
 // One real write: exclusive create, write, fsync, close, unlink. access(2) and `test -w` miss macOS removable-volume
@@ -64,17 +64,45 @@ export function detect(conf, env = process.env, { probe = true, create = true } 
   return out;
 }
 
-// Work root for worktrees, jobs and bundles (env.zsh exports it as CLEAN_DEV_WORK): writable parent of LAB_ROOT when
-// strictly below the mounted volume, otherwise writable EXTERNAL_ROOT; if neither works, use ~/dev/machine.
-export function externalWorkRoot(conf) {
-  const labParent = path.dirname(conf.labRoot);
-  return conf.mountPoint && strictlyBelow(conf.mountPoint, labParent) ? labParent : conf.externalRoot;
+// Same rule as env.zsh __cd_plain: p is anchor or below it, and anchor and every component below it are directories
+// that are not symlinks.
+export function plainPath(anchor, p) {
+  const dir = (q) => { const st = lstatOrNull(q); return !!st && st.isDirectory(); };
+  if (!path.isAbsolute(anchor) || !path.isAbsolute(p) || !dir(anchor)) return false;
+  if (p === anchor) return true;
+  if (!strictlyBelow(anchor, p)) return false;
+  let current = anchor;
+  for (const part of path.relative(anchor, p).split(path.sep)) { current = path.join(current, part); if (!dir(current)) return false; }
+  return true;
 }
+const usableDirectory = (anchor, p) => {
+  if (!plainPath(anchor, p)) return false;
+  try { fs.accessSync(p, fs.constants.W_OK | fs.constants.X_OK); return true; } catch { return false; }
+};
+// parent/leaf when parent qualifies and leaf is missing (env.zsh creates it) or qualifies itself.
+function workCandidate(anchor, parent, leaf) {
+  if (!usableDirectory(anchor, parent)) return null;
+  const p = path.join(parent, leaf);
+  return !lstatOrNull(p) || usableDirectory(anchor, p) ? p : null;
+}
+// Work root for worktrees, jobs and bundles (env.zsh exports it as CLEAN_DEV_WORK), derived from the current policy and
+// mode, never from an inherited CLEAN_DEV_WORK. With DEV_EXTERNAL set (1.1.0): DEV_EXTERNAL/work when the cache root is
+// external, otherwise ~/dev/work; null when neither qualifies. Without it (1.0 rule): the parent of LAB_ROOT strictly
+// below the mounted volume, then EXTERNAL_ROOT, otherwise ~/dev/machine; null when none qualifies. Candidates are
+// writable real directories with no symlinked component below the mount point (or HOME).
 export function workRoot(conf, mode, env = process.env) {
-  if (mode === "external") for (const ext of new Set([externalWorkRoot(conf), conf.externalRoot])) {
-    try { if (fs.statSync(ext).isDirectory()) { fs.accessSync(ext, fs.constants.W_OK | fs.constants.X_OK); return ext; } } catch { /* try the configured fallback */ }
+  const home = homeDir(env);
+  const external = mode === "external" && conf.mountPoint ? conf.mountPoint : null;
+  if (conf.devExternalSet && conf.valid) {
+    return (external && workCandidate(external, conf.devExternal, "work")) || workCandidate(home, path.join(home, "dev"), "work");
   }
-  return path.join(homeDir(env), "dev", "machine");
+  if (external) {
+    const lab = path.dirname(conf.labRoot);
+    if (strictlyBelow(external, lab) && usableDirectory(external, lab)) return lab;
+    if (usableDirectory(external, conf.externalRoot)) return conf.externalRoot;
+  }
+  const machine = path.join(home, "dev", "machine");
+  return usableDirectory(home, machine) ? machine : null;
 }
 
 export function layout(root) {
