@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 export function lstatOrNull(p) { try { return fs.lstatSync(p); } catch { return null; } }
 export function readJsonOrNull(p) { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return null; } }
 
-export function writeFileAtomic(p, data, mode = 0o600, { durable = false } = {}) {
+export function writeFileAtomic(p, data, mode = 0o600, { durable = false, exclusive = false } = {}) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const tmp = `${p}.${randomUUID()}.tmp`;
   try {
@@ -15,7 +15,8 @@ export function writeFileAtomic(p, data, mode = 0o600, { durable = false } = {})
     if (durable) {
       const fd = fs.openSync(tmp, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     }
-    fs.renameSync(tmp, p);
+    if (exclusive) fs.linkSync(tmp, p);
+    else fs.renameSync(tmp, p);
     if (durable) syncDirectory(path.dirname(p));
   } finally { try { fs.unlinkSync(tmp); } catch { /* promoted or never created */ } }
 }

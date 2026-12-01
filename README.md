@@ -1,8 +1,8 @@
-# Clean Development 1.0.1
+# Clean Development 2.0.1
 
 Clean Development routes development caches, build output and scratch files to configured storage, and helps clear them safely. It is designed for macOS workstations using Claude Code or Codex. OpenCode can use the environment routing.
 
-It has three parts: `env.zsh` routing, two commands (`report` and `cleanup`) and a SessionStart hook that prints one context line. Nothing runs at the end of a session and nothing deletes files: cleanup only moves approved items to the volume Trash.
+It has three parts: `env.zsh` routing, three commands (`report`, `cleanup` and `layout`) and a SessionStart hook that prints one context line. Nothing runs at the end of a session and nothing deletes files: cleanup only moves approved items to the volume Trash.
 
 The runtime has no npm dependencies and requires Node.js 20.12 or later. The installer accepts `CLEAN_DEV_NODE` as an absolute path to a supported Node.js executable; otherwise it checks common install locations and `PATH`. The Claude hook merge helper uses Python 3; the Codex merge needs Python 3.11 or later for `tomllib`. Clean Development does not publish an npm package; GitHub is the source distribution.
 
@@ -11,14 +11,15 @@ git clone https://github.com/magrathean-uk/clean-development.git
 cd clean-development
 ```
 
-See [CONTRACT.md](CONTRACT.md) for the public surface frozen for every 1.x release.
+See [CONTRACT.md](CONTRACT.md) for the 2.x command and installation contracts.
 
 ## What it does
 
 - Routes cache, build and scratch locations according to `machine/storage.conf`. The external volume is used when it is mounted and its cache directory is writable; otherwise the internal root is used, and dependency caches and builds still go there.
 - `clean-development report` prints free space on both drives, the size of each root, routing variables that point outside the root and known cache folders outside the root. It never writes. `report --check` exits 1 when a routing variable is outside the root.
 - `clean-development cleanup` lists what could be cleared and never changes anything. `cleanup --apply <id>` moves the approved items to the Trash.
-- The SessionStart hook prints one line: mode, root, free space, and a cleanup offer when a drive is filling.
+- `clean-development layout --check` compares `~/dev` and the external dev root with the layout in `storage.conf`. It reports unknown entries, misplaced Git repositories, oversized records, idle work and README drift. `layout --write-readmes` refreshes managed READMEs and preserves existing edits. If a README needs to be replaced deliberately, first move it aside so you can recover it.
+- The SessionStart hook prints one line: mode, root, free space, and a layout note when the quick layout checks find something.
 
 ## Install
 
@@ -32,7 +33,7 @@ After reviewing the preview, install the runtime and environment files:
 ./install.sh --config
 ```
 
-The installer places an immutable versioned copy under `~/dev/machine/runtime/clean-development/<version>` and switches `active`. It refreshes the managed hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` to SessionStart only, preserving unrelated entries. Codex positional preferences that need remapping block installation. `--config` keeps an existing storage policy; `--replace-config` replaces it on purpose. Before switching, it writes one rollback record with the previous active target and the rollback command to `~/dev/machine/runtime/clean-development/rollback/` (`--record-dir DIR` chooses another directory), retaining older release directories. If an install fails part way, `install.sh --recover ID` restores its activation files; when a user edit is the only conflict, inspect it first and add `--accept-current` to leave that content untouched. `install.sh --rollback ID` restores a committed installation's previous activation files and hooks, preserving conflicting user edits for review.
+The installer places an immutable versioned copy under `~/dev/machine/runtime/clean-development/<version>` and switches `active`. It refreshes the managed hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` to SessionStart only, preserving unrelated entries. Codex positional preferences that need remapping block installation. `--config` keeps an existing storage policy; `--replace-config` replaces it on purpose. Before switching, it writes one rollback record with the previous active target and the rollback command to `~/dev/machine/runtime/clean-development/rollback/` (`--record-dir DIR` chooses another directory), retaining older release directories. If an install fails part way, `install.sh --recover ID` restores its activation files and removes that installation's staging folder; when a user edit is the only conflict, inspect it first and add `--accept-current` to leave that content untouched. `install.sh --rollback ID` restores a committed installation's previous activation files and hooks, preserving conflicting user edits for review.
 
 The environment file routes `XDG_CACHE_HOME` and leaves your locale, XDG config, data and state locations, installed toolchain homes, model stores, VM homes, Docker config and telemetry preferences unchanged. `HF_HOME` stays with the host because it may hold credentials; only `HF_HUB_CACHE` and `HF_ASSETS_CACHE` are routed. `CARGO_HOME` and `RUSTUP_HOME` remain host-managed.
 
@@ -59,13 +60,23 @@ Plugin installation makes the guidance skill available; it does not install the 
 clean-development version
 ```
 
+### Deactivate an installation
+
+1. Open the rollback record named in the installer output. The default directory is `~/dev/machine/runtime/clean-development/rollback/`.
+2. Run the command in that record. It uses the installed copy of `installer.mjs`, so the checkout can be moved. Its JSON should say `rolled-back`. After an upgrade, `clean-development version` should report the previous release. For full deactivation, work through the committed rollback records from newest to oldest, ending with the record whose `From version` is `none`.
+3. For full deactivation, remove the shell-source line you added and start a fresh shell. On first-install rollback the installer removes the CLI and stable shim it added, and restores the previous hook files and policy. The immutable release directories, receipts and cache data remain available.
+
+If the receipt reports a conflict, inspect the named files first. The installed command supports `--recover <transaction-id> --accept-current` to finish recovery while keeping reviewed edits. Remove any managed hook entries left in a file you chose to preserve. If you installed the optional guidance plugin separately, manage that installation from the harness.
+
 ## Storage and cleanup
 
 The active `storage.conf` sets the external volume, the internal fallback, the free-space threshold and the report-only folder allowlists. These values are examples, not universal defaults. Do not override routing variables in child processes. `$DEVCACHE`, `$TMPDIR`, `$CLEAN_DEV_BUILDS` and `$CLEAN_DEV_WORK` expose the selected locations. `$TMPDIR` is routed to session scratch in agent shells only; a terminal shell keeps the macOS default. Sourcing `env.zsh` creates each routed folder under the root it exports, so a fresh shell on either drive gets usable folders; `DEV_ENV_INSPECT_ONLY=1` creates nothing.
 
-`cleanup` lists these kinds of item: worktrees whose branch is merged and that are clean, job folders that carry `.done`, a project's own build and dependency folders (with `--project DIR`), and unclaimed folders under the root's `builds/` or `scratch/` that have not changed for 7 days. It never lists the roots, `deps/`, symlinks, the current shell's own build and scratch folders, or anything changed in the last 24 hours. The output ends with `list: <id>`.
+`cleanup` previews clean, merged Git worktrees with a primary checkout in the configured repository roots. It also previews completed job folders that carry `.done` and have unambiguous ownership. `--project DIR` limits the preview to that project's worktrees and jobs and adds build or dependency folders it validly declares under a configured cache root. If the primary checkout is outside the configured roots, pass the primary checkout as `DIR`. An invalid or opted-out project supplies no move authority, and another project's claim can block a move. Unclaimed cache and scratch folders are ineligible even after long periods of inactivity. The preview honours layout keep folders, `.clean-development-keep`, the active shell's paths and the 24-hour minimum age. It ends with `list: <id>` when complete. Generate a new preview after upgrading.
 
-`cleanup --apply <id> [--skip N,...] [--project DIR]` rescans, and refuses with exit 3 and moves nothing when the id no longer matches. Each item is moved into the Trash of its own volume under `clean-development-<UTC stamp>/` with a `MANIFEST.txt`. A move across volumes fails the item; it never copies. The output prints the bytes moved and each volume's free space. Space comes back only when the Trash is emptied.
+`cleanup --apply <id> [--skip N,...] [--project DIR]` rescans with the preview's scope and exits 3 without moving items if the list changed or the rescan is incomplete. The cleanup scan has a cooperative time budget (`CLEAN_DEV_CLEANUP_BUDGET_S`, default 300 seconds). Cleanup and full reports hold one machine-wide lock and exit 75 if it is busy or unavailable. `report --check` only checks routing and policy.
+
+Items move into the Trash on their own volume. Use `--json` with apply to record each original path, destination and `MANIFEST.txt` path. Ordinary folders can be moved back to their recorded original path. For a linked worktree, use `git -C "<repository>" worktree move "<Trash destination>" "<original path>"`, then run `git -C "<original path>" status`. Git keeps the worktree registered throughout the move. Make sure the original path is free before restoring. Space is recovered when the Trash is emptied.
 
 Never use cache or scratch as the sole copy of unfinished work, rollback data or evidence.
 

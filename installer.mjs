@@ -14,7 +14,7 @@ const [
   { homeDir, hookShimPath, hookShimText, loadConf, logPath, stateDir },
   { appendLog, lstatOrNull, readJsonOrNull, safeDirectory, syncDirectory, writeFileAtomic },
   { detect, ensureLayout, layout },
-  { DIGEST_ALGORITHM, treeDigest }
+  { DIGEST_ALGORITHM, IGNORED_RELEASE_NAME, treeDigest }
 ] = await Promise.all(["conf", "fsutil", "storage", "release"].map((name) => import(`${lib}/${name}.mjs`)));
 export { treeDigest };
 
@@ -305,6 +305,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
     fs.mkdirSync(path.join(dir, "files"), { recursive: true, mode: 0o700 });
     const journal = { schemaVersion: 1, id, status: "prepared", ...plan, files: [] };
     const receipt = path.join(dir, "receipt.json");
+    const stage = `${dest}.installing-${id}`;
     try {
       for (const [index, file] of files.entries()) {
         const { bytes, mode } = activationState(home, file.path);
@@ -317,9 +318,8 @@ export function installPackage(src, env, { config = false, replaceConfig = false
       saveJournal(receipt, journal);
       if (lstatOrNull(dest) && treeDigest(dest) !== digest) throw new Error("immutable release changed after preflight");
       if (!lstatOrNull(dest)) {
-        const stage = `${dest}.installing-${id}`;
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.cpSync(runtime, stage, { recursive: true, errorOnExist: true, force: false });
+        fs.cpSync(runtime, stage, { recursive: true, errorOnExist: true, force: false, filter: (from) => path.basename(from) !== IGNORED_RELEASE_NAME });
         for (const file of installerFiles) fs.cpSync(file, path.join(stage, path.basename(file)), { errorOnExist: true, force: false });
         if (treeDigest(stage) !== digest) throw new Error("staged release digest mismatch");
         syncTree(stage);
@@ -360,6 +360,8 @@ export function installPackage(src, env, { config = false, replaceConfig = false
       return { ...plan, status: "committed", receipt, rollbackRecord: journal.rollbackRecord, mode: d.mode };
     } catch (e) {
       journal.error = e.message;
+      // A failed or interrupted staging copy leaves only this private folder; remove it if it never became the release.
+      try { if (lstatOrNull(stage)?.isDirectory()) fs.rmSync(stage, { recursive: true, force: true }); } catch { /* best effort */ }
       try { restore(journal, dir, env); } catch (recovery) { journal.status = "recovery-required"; journal.recoveryError = recovery.message; saveJournal(receipt, journal); }
       throw new Error(`${e.message}; transaction ${journal.status}, recovery bytes: ${dir}`);
     }
@@ -514,6 +516,16 @@ function withInstallLock(env, { explicit }, fn) {
   return r.result;
 }
 
+// A run killed while staging leaves `<release>.installing-<id>` beside the runtime releases. Locked recovery removes
+// that transaction's folder, and only a plain directory at exactly that path inside the expected runtime root.
+function removeStage(journal, env) {
+  if (!/^\d+\.\d+\.\d+$/.test(String(journal.version)) || !/^[A-Za-z0-9-]+$/.test(String(journal.id))) return;
+  const releases = path.join(homeDir(env), "dev", "machine", "runtime", "clean-development");
+  if (!safeDirectory(homeDir(env), releases)) return;
+  const stage = path.join(releases, `${journal.version}.installing-${journal.id}`), st = lstatOrNull(stage);
+  if (st?.isDirectory() && !st.isSymbolicLink()) fs.rmSync(stage, { recursive: true, force: true });
+}
+
 function recover(id, env, { acceptCurrent = false, rollback = false } = {}) {
   if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error("invalid transaction ID");
   const dir = path.join(stateDir(env), "installations", id), file = path.join(dir, "receipt.json");
@@ -528,7 +540,11 @@ function recover(id, env, { acceptCurrent = false, rollback = false } = {}) {
   return withInstallGuard(env, { explicit: true }, () => {
     recoverInstallerLock(env, INSTALL_LOCK, { explicit: true });
     const lock = installerLockPath(env, INSTALL_LOCK);
-    const r = withLock(lock, () => restore(readJournal(), dir, env, { acceptCurrent }));
+    const r = withLock(lock, () => {
+      const journal = readJournal(), result = restore(journal, dir, env, { acceptCurrent });
+      try { removeStage(journal, env); } catch (e) { installerLog(env, `staging folder removal failed: ${e.message}`); }
+      return result;
+    });
     if (r.unsupported) throw unsupportedError(INSTALL_LOCK, r.unsupported);
     if (r.locked) {
       const b = classifyHeld(lock); logBusy(env, INSTALL_LOCK, b.cls, b.owner);

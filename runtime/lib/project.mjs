@@ -53,7 +53,7 @@ export function migrateV1(o, root, detect = detectDirs) {
 
 // The meaning of a configuration file's text: v2 validated, v1 validated and migrated (its directories detected by
 // `detect`), anything else invalid.
-function interpretConfig(file, text, root, detect) {
+export function interpretConfig(file, text, root, detect = detectDirs) {
   let raw;
   try { raw = JSON.parse(text); } catch (e) { return { file, ok: false, errors: [`invalid JSON (${e.message})`] }; }
   if (raw?.schemaVersion === 1) {
