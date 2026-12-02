@@ -12,6 +12,7 @@ const usage = `Usage: clean-development <command>
   cleanup [--json] [--project DIR]
   cleanup --apply <id> [--skip N,...] [--project DIR] [--json]
   init [--write] [DIR]
+  lanes [--check] [--json] [--project DIR]
   layout --check [--json]
   layout --write-readmes
   hook <session-start|stop|session-end> <claude|codex>
@@ -136,6 +137,18 @@ async function main(argv) {
     const result = checkLayout(process.env);
     console.log(opts["--json"] ? JSON.stringify(result, null, 2) : layoutText(result));
     return result.findings.length ? 1 : 0;
+  }
+  if (command === "lanes") {
+    const opts = options(args, ["--check", "--json"], ["--project"]);
+    const { projectLanes, lanesText, laneFindings, projectRoot } = await import("../lib/lanes.mjs");
+    const r = projectLanes(opts["--project"] ? path.resolve(opts["--project"]) : projectRoot(process.cwd()), process.env);
+    if (opts["--check"]) {
+      const findings = laneFindings(r);
+      if (opts["--json"]) console.log(JSON.stringify({ project: r.project, ok: !findings.length, findings }, null, 2));
+      else for (const f of findings) console.log(f);
+      return findings.length ? 1 : 0;
+    }
+    console.log(opts["--json"] ? JSON.stringify(r, null, 2) : lanesText(r)); return 0;
   }
   if (command === "init") {
     const opts = options(args, ["--write"], [], true);

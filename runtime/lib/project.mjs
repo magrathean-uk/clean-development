@@ -6,11 +6,39 @@ import { lstatOrNull, children } from "./fsutil.mjs";
 export const CONFIG = ".clean-development.json";
 export const SCHEMA_URL = "https://raw.githubusercontent.com/magrathean-uk/clean-development/main/schemas/project-config.schema.json";
 const V1_KEYS = new Set(["$schema", "schemaVersion", "enabled", "root", "cacheRoot", "buildRoot", "scratchRoot", "swiftpmWorkspaceRoot", "retention", "tools"]);
-const V2_KEYS = new Set(["$schema", "schemaVersion", "enabled", "heavy", "buildDirs", "depDirs", "notes"]);
+const V2_KEYS = new Set(["$schema", "schemaVersion", "enabled", "heavy", "buildDirs", "depDirs", "notes", "lanes"]);
 
 const validRel = (p) => typeof p === "string" && p.length > 0 && p.length < 200 && !path.isAbsolute(p)
   && p.split("/").every((s) => s && s !== "." && s !== ".." && s !== ".git") && !/[\x00-\x1f\x7f]/.test(p);
 
+const LANE_HOSTS = ["linux", "windows", "mac"];
+const LANE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const noControl = (s) => !/[\x00-\x1f\x7f]/.test(s);
+// Length in characters (code points), as JSON Schema counts it, not UTF-16 code units.
+const chars = (s) => [...s].length;
+
+// Errors in the optional `lanes` block (empty when absent or valid). Kept apart from validateV2 on purpose: a bad
+// lanes block says nothing about cleanup authority, so interpretConfig reports it as `laneErrors` and the rest of the
+// file stays valid.
+export function validateLanes(lanes) {
+  if (lanes === undefined) return [];
+  if (!lanes || typeof lanes !== "object" || Array.isArray(lanes)) return ["lanes must be an object"];
+  const errors = [], names = Object.keys(lanes);
+  if (names.length > 24) errors.push("lanes has more than 24 checks");
+  for (const name of names) {
+    const l = lanes[name], at = `lanes.${name}`;
+    if (!LANE_NAME.test(name)) errors.push(`${at}: check names are 1 to 40 characters of a-z, 0-9 and hyphen, not starting with a hyphen`);
+    if (!l || typeof l !== "object" || Array.isArray(l)) { errors.push(`${at}: must be an object`); continue; }
+    for (const k of Object.keys(l)) if (!["host", "cmd", "reason"].includes(k)) errors.push(`${at}: unknown key ${k}`);
+    if (!LANE_HOSTS.includes(l.host)) errors.push(`${at}: host must be linux, windows or mac`);
+    if (typeof l.cmd !== "string" || !l.cmd.trim() || chars(l.cmd) > 500 || !noControl(l.cmd)) errors.push(`${at}: cmd must be one line of 1 to 500 characters`);
+    if (l.reason !== undefined && (typeof l.reason !== "string" || chars(l.reason) > 300 || !noControl(l.reason))) errors.push(`${at}: reason must be one line of up to 300 characters`);
+    else if (l.host === "mac" && !(typeof l.reason === "string" && l.reason.trim())) errors.push(`${at}: a mac lane needs a reason`);
+  }
+  return errors;
+}
+
+// Validates everything except `lanes` (see validateLanes).
 export function validateV2(o) {
   const errors = [];
   if (!o || typeof o !== "object" || Array.isArray(o)) return ["top level must be an object"];
@@ -64,7 +92,11 @@ export function interpretConfig(file, text, root, detect = detectDirs) {
     return { file, ok: errors.length === 0, version: 1, config: errors.length ? null : m.config, errors, migrate: true };
   }
   const errors = validateV2(raw);
-  return { file, ok: errors.length === 0, version: raw?.schemaVersion, config: errors.length ? null : raw, errors };
+  const laneErrors = errors.length ? [] : validateLanes(raw.lanes);
+  // Invalid lanes are dropped from the config, never promoted to a whole-file failure.
+  let config = errors.length ? null : raw;
+  if (config && laneErrors.length) { config = { ...raw }; delete config.lanes; }
+  return { file, ok: errors.length === 0, version: raw?.schemaVersion, config, errors, laneErrors };
 }
 
 export function loadProjectConfig(root) {

@@ -23,7 +23,22 @@
           "description": "Repo-relative dependency folders (node_modules, .venv, Pods). `cleanup --project` lists only declared folders that resolve (for example through a symlink) into the internal or external cache root; `cleanup --apply` moves them after the user's yes. Declared folders also protect matching cache folders from the unclaimed-folder rows.",
           "items": { "type": "string", "minLength": 1, "maxLength": 199, "pattern": "^(?!/)(?!.*(?:^|/)(?:\\.{1,2}|\\.git)(?:/|$))(?!.*//)(?!.*\/$)[^\u0000-\u001f\u007f]+$" }
         },
-        "notes": { "type": "string", "maxLength": 500 }
+        "notes": { "type": "string", "maxLength": 500 },
+        "lanes": {
+          "type": "object", "maxProperties": 24,
+          "description": "Which host kind runs each check. `clean-development lanes` prints the command line for this machine. Hosts are abstract; the machine's runners.json maps them to runner prefixes. An invalid lanes block does not affect cleanup declarations.",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]{0,39}$" },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["host", "cmd"],
+            "properties": {
+              "host": { "enum": ["linux", "windows", "mac"] },
+              "cmd": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^(?=.*\\S)[^\u0000-\u001f\u007f]+$", "description": "One line of 1 to 500 characters (counted as code points) with at least one non-whitespace character. A runner receives it as one shell word, so it is executable code on the selected host." },
+              "reason": { "type": "string", "maxLength": 300, "pattern": "^[^\u0000-\u001f\u007f]*$" }
+            },
+            "if": { "properties": { "host": { "const": "mac" } }, "required": ["host"] },
+            "then": { "required": ["reason"], "properties": { "reason": { "pattern": "\\S" } } }
+          }
+        }
       }
     },
     {

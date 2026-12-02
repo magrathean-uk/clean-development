@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0
+
+- Add declared work lanes. Schema v2 gains an optional `lanes` object naming, per check, the host kind (`linux`, `windows` or `mac`), the command and, for `mac`, the reason. `clean-development lanes [--check] [--json] [--project DIR]` prints each lane with the command line for this machine, taken from the machine's own `runners.json`, and flags missing declarations. It never runs anything. An invalid `lanes` block is ignored by cleanup, so it cannot change what cleanup may move.
+- Runner prefixes take two placeholders. `{project}` becomes the directory name limited to letters, digits, dot, underscore and hyphen. `{cmd}` becomes the lane command as one quoted shell word (appended when the prefix has no `{cmd}`), so the local shell never interprets `&&`, `;`, variables or globs meant for the remote host. Every printed line starts with `cd <project directory> &&`, so it runs against the declared checkout wherever it is pasted. A lane's `cmd` is code that runs on the host you choose.
+- The project file and the runners file are read only after `lstat` shows a regular file under 64 KiB, opened without blocking or following a link: a named pipe, device or symlink is a file error, never a hang. The SessionStart line and `lanes` share one reading of the file, so a file error shows `; lanes: invalid, run clean-development lanes --check`. The schema and the runtime agree that `cmd` has a non-blank character and count both lengths in characters. `--json` always carries `runnersFile` and `runnersNote`; control characters are stripped from diagnostics.
+- The SessionStart line gains `; lanes: linux N, windows N, mac N` (or `none declared`) for a project with an enabled `.clean-development.json`.
+
 ## 2.1.0
 
 - Bound full storage measurements to a shared 10-second budget. Label unfinished measurements and retain exact bytes in JSON. The quick routing check still does no sizing.
