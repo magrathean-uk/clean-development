@@ -12,6 +12,7 @@ Usage: clean-development <command>
   cleanup [--json] [--project DIR]
   cleanup --apply <id> [--skip N,...] [--project DIR] [--json]
   init [--write] [DIR]
+  lanes [--check] [--json] [--project DIR]
   layout --check [--json]
   layout --write-readmes
   hook <session-start|stop|session-end> <claude|codex>
@@ -31,6 +32,8 @@ Cleanup and full reports hold a machine-wide `flock` on `scan.lock` in the state
 
 The cleanup preview has a cooperative `CLEAN_DEV_CLEANUP_BUDGET_S` time budget, default 300 seconds. After sorting, overlap checks and hashing, an expired scan reports `incomplete: time budget reached` with no items or ID. Apply can spend additional time on the final per-item checks after the rescan. A candidate with more than 500,000 entries or taking over 60 seconds to measure is skipped, as is any candidate containing a path skipped in the same run.
 
+Lanes (2.2) declare which host kind runs each of a project's checks. `lanes` prints each lane of the project (`--project DIR`, default the working directory's Git top level, else the working directory) as check name, host, the command line and any fallbacks, or the JSON fields `project`, `file`, `present`, `errors`, `laneErrors`, `lanes` (each with `name`, `host`, `cmd`, optional `reason`, `runner`, `command`, `fallbacks`), `runnersFile` and `runnersNote`. It is read-only, takes no lock and never executes a command. The project file and the runners file are read only after `lstat` shows a regular file of under 64 KiB, opened without blocking or following a link; a pipe, device, symlink or larger file is a file error (the runners file then counts as unreadable). The command line is `cd <project directory> && ` followed by the first runner prefix for the lane's host from `$XDG_CONFIG_HOME/clean-development/runners.json` (default `~/.config/clean-development/runners.json`; shape `{"linux": [prefix, ...fallbacks], "windows": [...], "mac": [...]}`); later prefixes are the fallbacks. In a prefix `{project}` is replaced by the project directory's basename with every character outside `[A-Za-z0-9._-]` changed to `-` (a name starting with `-` or `.`, or equal to `clean`, `du`, `box`, `port` or `help`, gets a `p-` prefix), and `{cmd}` by the lane's `cmd` as one single-quoted POSIX shell word; a prefix without `{cmd}` gets the quoted `cmd` appended after a space, and a prefix with `{cmd}` anywhere but as a word of its own (for example inside quotes) is ignored. Substitution is one pass, so a `{project}` inside `cmd` stays literal. Typical prefixes: `hostman-run {project} -- bash -c {cmd}` and `win-run {project} -- {cmd}`. A missing, unreadable or incomplete runners file, or a host without prefixes, prints `cd <project directory> && <cmd>` and says no runner is configured. A lane's `cmd` is code the checkout chose to run on the selected host. Diagnostics have control characters removed. The JSON fields `runnersFile` and `runnersNote` (null when the file is usable) are present on every path, including a missing or unreadable project file. `lanes --check` prints one finding per line and exits 1 when there is no `.clean-development.json`, no `lanes`, any lane problem (including a mac lane without a reason) or any other file error; it exits 0 with no output otherwise. With `--json` it prints `project`, `ok` and `findings`.
+
 Initialisation previews schema v2 or writes a new configuration exclusively. `--` ends option parsing before a directory beginning with a hyphen. Version prints the release number. Layout needs exactly one of its flags. `--json` is valid only with `--check`.
 
 Report also reads the final inventory written by the agent-home refresh to `~/dev/machine/state/clean-development/homes.txt`. Each line has the form `home <path> <claude|codex> <version|absent|disabled> <hook12> <skill12> [running-older]`, with the final marker optional. This is the line format read by 0.8.0. Paths can contain spaces. Hashes are 12 lowercase hexadecimal digits or `-` when missing. Numbered profiles report the plugin version selected for a new session. The `agent homes` text section counts versions matching the active runtime and lists every differing home, including absent and disabled entries, plus homes marked `running-older`. That marker means an older shared folder with different skill text remains available to running sessions. The inventory records the state at refresh time. Missing inventory yields an empty homes array and no section. Home version drift leaves report --check exit codes unchanged. The check reads the inventory without sizing storage.
@@ -48,7 +51,7 @@ Installer help aliases are `--help` and `-h`. Dry run validates and prints a pla
 | Code | Cause |
 | --- | --- |
 | 0 | Successful CLI operation, preview or help; hook events, including ignored events. Installer completed, previewed or returned a recovery result; inspect its status for preserved conflicts. |
-| 1 | Report check found routing or policy errors; layout check found findings; init refused an existing configuration; cleanup apply had item or manifest failures. Installer preflight, topology, lock, publication or transaction failure; installer launcher cannot find a supported Node. |
+| 1 | Report check found routing or policy errors; lanes check found findings; layout check found findings; init refused an existing configuration; cleanup apply had item or manifest failures. Installer preflight, topology, lock, publication or transaction failure; installer launcher cannot find a supported Node. |
 | 2 | Unknown CLI command, invalid arguments, invalid cleanup policy or layout, invalid policy or layout entries for layout, or another caught CLI exception. Installer option errors. |
 | 3 | Cleanup apply refused a missing list ID, an incomplete rescan, or a rescan whose ID differs; no moves. |
 | 75 | Busy: cleanup or report found another run holding the machine-wide lock, or could not take it (1.1.2); nothing was done. |
@@ -152,6 +155,7 @@ This table describes every property in schemas/project-config.schema.json. Both 
 | 2 | buildDirs | array of string |
 | 2 | depDirs | array of string |
 | 2 | notes | string |
+| 2 | lanes | object |
 | 1 | root | any |
 | 1 | cacheRoot | any |
 | 1 | buildRoot | any |
@@ -159,6 +163,8 @@ This table describes every property in schemas/project-config.schema.json. Both 
 | 1 | swiftpmWorkspaceRoot | any |
 | 1 | retention | any |
 | 1 | tools | any |
+
+The v2 `lanes` object has at most 24 keys; each key is 1 to 40 characters of a-z, 0-9 and hyphen, not starting with a hyphen. Each value has `host` (`linux`, `windows` or `mac`), `cmd` (one line, 1 to 500 characters counted as code points, at least one non-whitespace character) and `reason` (one line, up to 300 characters counted as code points, required and not blank when the host is `mac`), and no other keys. Lanes are validated apart from the cleanup fields: an invalid `lanes` block is reported by `lanes` and `lanes --check` and ignored everywhere else, so the file's `enabled`, `buildDirs` and `depDirs` keep their meaning. A schema validator reading the file as a whole still rejects it. The schema and the runtime agree on `cmd` and `reason` (the schema's `\S` and JavaScript's `trim()` use the same whitespace set in ECMAScript validators; other engines may differ for exotic Unicode spaces).
 
 For v2 the schema sets enabled true and heavy false by default; directory arrays are unique, at most 16 strings of 1 to 199 characters. Their pattern excludes absolute paths, empty segments, trailing slashes, dot, dot-dot, .git segments and control characters. Notes has at most 500 characters; the schema URI is nonempty. These are schema constraints: cleanup's current claim reader does not enforce every pattern restriction. Legacy paths are compatibility data, not new cleanup authority.
 
@@ -178,7 +184,7 @@ Open Claude and Codex sessions using this command reach the newly activated runt
 clean-development: mode=<mode>; root=<root>; free=<N GiB|Unavailable>
 ```
 
-The 2.1 context labels binary gibibytes as `GiB` and uses `Unavailable` when free space cannot be read. The one-line JSON envelope is unchanged. Low space adds no offer (since 1.1.2). Invalid policy adds `; storage.conf problems: using internal defaults`. Layout findings from the cheap checks (top-level entries, README drift and Git repositories at most two levels deep; no size scan or idle walk) add `; layout: <N> finding(s), run clean-development layout --check` (1.1.0). Unexpected context failure uses `clean-development: storage context unavailable`. Stop, session-end and unrecognised event/harness combinations return 0 silently. The stable shim uses the installed CLI's hook form; it also returns 0 silently if its runtime or CLI is missing.
+The 2.1 context labels binary gibibytes as `GiB` and uses `Unavailable` when free space cannot be read. The one-line JSON envelope is unchanged. Low space adds no offer (since 1.1.2). Invalid policy adds `; storage.conf problems: using internal defaults`. Layout findings from the cheap checks (top-level entries, README drift and Git repositories at most two levels deep; no size scan or idle walk) add `; layout: <N> finding(s), run clean-development layout --check` (1.1.0). When the session's project (the working directory's nearest ancestor holding `.git`, found without a Git process) has a `.clean-development.json` whose `enabled` is not false, the line ends with `; lanes: linux <N>, windows <N>, mac <N>`, `; lanes: none declared` or, for an invalid lanes block or any file error that `lanes --check` reports (including a pipe, symlink or oversized file), `; lanes: invalid, run clean-development lanes --check`; the hook reads the file exactly as the command does and stays silent only for `enabled: false` (2.2). Unexpected context failure uses `clean-development: storage context unavailable`. Stop, session-end and unrecognised event/harness combinations return 0 silently. The stable shim uses the installed CLI's hook form; it also returns 0 silently if its runtime or CLI is missing.
 
 ## Install layout
 
@@ -229,6 +235,7 @@ These inputs can be supplied by the user, host or agent. Some inherited routing 
 | CLEAN_DEV_BACKGROUND | Set by the re-run under taskpolicy (and settable to skip it): any nonempty value means do not re-run again (1.1.2). The lock is taken either way. |
 | CLEAN_DEV_NODE | Node executable to try first. The installer requires an absolute executable path to Node.js 20.12 or later; the runtime launchers try it before their other candidates. |
 | DEV_ENV_INSPECT_ONLY | Set to `1` when sourcing env.zsh to suppress directory creation and loading the private environment file. |
+| XDG_CONFIG_HOME | Absolute base folder of the machine's runners file, `$XDG_CONFIG_HOME/clean-development/runners.json`, read by `lanes` (2.2). Default `~/.config`. |
 | HOME | Home directory used for machine paths and policy expansion. The runtime falls back to the system home if HOME is not absolute. |
 | PATH | Search path for Node and other commands; env.zsh puts M/bin first. |
 | TMPDIR | Terminal temporary directory retained or repaired by env.zsh; agent shells try to route it to their scratch directory. The runtime checks and protects agent scratch. |

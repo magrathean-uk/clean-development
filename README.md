@@ -1,4 +1,4 @@
-# Clean Development 2.1.0
+# Clean Development 2.2.0
 
 Clean Development routes development caches, build output and scratch files to configured storage, and helps clear them safely. It is designed for macOS workstations using Claude Code or Codex. OpenCode can use the environment routing.
 
@@ -19,7 +19,8 @@ See the [install-and-undo walkthrough](docs/install-and-undo.md) for a short exa
 - `clean-development report` prints free space, storage sizes and routing problems. Size measurements share a 10-second time budget. If a measurement runs out of time, the report names its path and marks the size incomplete. Set `CLEAN_DEV_REPORT_BUDGET_S` to choose another budget. A blocked filesystem call can outlast it. `report --check` checks routing without measuring storage.
 - `clean-development cleanup` lists what could be cleared and never changes anything. `cleanup --apply <id>` moves the approved items to the Trash.
 - `clean-development layout --check` compares `~/dev` and the external dev root with the layout in `storage.conf`. It reports unknown entries, misplaced Git repositories, oversized records, idle work and README drift. `layout --write-readmes` refreshes managed READMEs and preserves existing edits. If a README needs to be replaced deliberately, first move it aside so you can recover it.
-- The SessionStart hook prints one line: mode, root, free space, and a layout note when the quick layout checks find something.
+- `clean-development lanes` prints the project's declared work lanes (which host kind, `linux`, `windows` or `mac`, runs each check) with the command line for this machine; `lanes --check` exits 1 when a project declares none. Declare them in the optional `lanes` object of `.clean-development.json`: `"lanes": {"test": {"host": "linux", "cmd": "cargo test"}}`; a `mac` lane needs a `reason`. Runner prefixes belong to the machine, not the project: `~/.config/clean-development/runners.json` (or under `$XDG_CONFIG_HOME`) maps each host to prefixes, for example `{"linux": ["hostman-run {project} -- bash -c {cmd}"], "windows": ["win-run {project} -- {cmd}"]}`. `{project}` becomes the directory name limited to `[A-Za-z0-9._-]`; `{cmd}` becomes the lane command as one quoted shell word, so the local shell never interprets it (a prefix without `{cmd}` gets it appended); later prefixes are fallbacks. Every printed line starts with `cd <project directory> &&`. A lane's `cmd` is code that runs on the host you choose. Nothing is executed; without a runners file the bare line is `cd <dir> && <cmd>`. An invalid `lanes` block does not affect cleanup declarations.
+- The SessionStart hook prints one line: mode, root, free space, a layout note when the quick layout checks find something, and for a project with a `.clean-development.json` a `lanes: linux N, windows N, mac N` (or `none declared`) segment.
 
 ## Install
 

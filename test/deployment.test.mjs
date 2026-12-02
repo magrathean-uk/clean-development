@@ -470,6 +470,25 @@ test("an install holding the 1.1.0 release accepts and activates the current rel
   assert.equal(version.stdout.trim(), VERSION, version.stderr);
 });
 
+test("an install holding 2.1.0 (before lanes) accepts 2.2.0 and runs lanes and the hook from the staged release", () => {
+  const s = sim({ mounted: false }), previous = "2.1.0", old = path.join(s.root, "previous-package");
+  assert.notEqual(VERSION, previous, "lanes bytes need a new version");
+  fs.cpSync(plugin, old, { recursive: true, filter: (p) => !p.includes(`${path.sep}node_modules`) && !p.includes(`${path.sep}.git`) });
+  fs.writeFileSync(path.join(old, "runtime", "VERSION"), previous + "\n");
+  const conf = path.join(old, "runtime", "lib", "conf.mjs");
+  fs.writeFileSync(conf, fs.readFileSync(conf, "utf8").replace(`export const VERSION = "${VERSION}";`, `export const VERSION = "${previous}";`) + "// 2.1.0 stand-in\n");
+  assert.equal(installPackage(old, s.env).status, "committed");
+  const second = installPackage(plugin, s.env);
+  assert.equal(second.status, "committed"); assert.equal(second.version, VERSION);
+  const bin = path.join(s.home, "dev", "machine", "bin", "clean-development"), env = { ...s.env, CLEAN_DEV_NODE: process.execPath };
+  const proj = path.join(s.root, "lanes-proj"); mk(path.join(proj, ".git", "HEAD"), "ref: refs/heads/main\n");
+  mk(path.join(proj, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { t: { host: "linux", cmd: "make test" } } }));
+  const lanes = spawnSync(bin, ["lanes", "--project", proj], { cwd: s.root, env, encoding: "utf8", timeout: 10000 });
+  assert.equal(lanes.status, 0, lanes.stderr); assert.match(lanes.stdout, /cd .*lanes-proj && make test/);
+  const hook = spawnSync(hookShimPath(s.env), ["session-start", "claude"], { cwd: proj, env, encoding: "utf8", timeout: 10000 });
+  assert.equal(hook.status, 0, hook.stderr); assert.match(hook.stdout, /; lanes: linux 1, windows 0, mac 0/);
+});
+
 test("abrupt installer death is explicitly recoverable without deleting the published runtime", () => {
   const s = sim({ mounted: false });
   const wrapper = mk(path.join(s.home, "dev", "machine", "bin", "clean-development"), "old activation\n");

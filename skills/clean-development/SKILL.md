@@ -3,7 +3,7 @@ name: clean-development
 description: Storage placement and cleanup guidance for configured macOS development workstations. Use before builds with chosen output paths, VM, container or simulator work, copies between volumes, cleanup offers, large downloads or model pulls, or questions about disk space and file placement.
 ---
 
-# Clean Development 2.1.0
+# Clean Development 2.2.0
 
 Run `clean-development version` before relying on a command. Commands: `report`, `cleanup`, `layout`. The only hook is a SessionStart line.
 
@@ -36,6 +36,10 @@ When the machine declares a layout, `~/dev/README.md` (and the external dev root
 
 A folder holding a `.clean-development-keep` file stays out of cleanup. Add one to output you need to keep inside a worktree, job or build folder. `layout --write-readmes` preserves hand-authored files. Move one aside before choosing to generate a replacement.
 
+## Where work runs
+
+Declare each check in the `lanes` object of `.clean-development.json` with the host kind that runs it (`linux`, `windows` or `mac`) and its command. Run `clean-development lanes` to see the exact command line for this machine and use it as printed (it already starts in the project directory and carries the command as one quoted word); the `cmd` is code the checkout chose to run on that host, so read it first; `lanes --check` flags a project with none. Work that can run on Linux belongs on the `linux` lane, Windows builds on `windows`, and only native front-end work stays on `mac`; a `mac` lane needs a `reason`. A project with no lanes line in the SessionStart message should get them declared.
+
 ## Report and cleanup
 
 - `clean-development report` is read-only; `report --check` exits 1 on a routing problem.
@@ -47,6 +51,6 @@ A folder holding a `.clean-development-keep` file stays out of cleanup. Add one 
 
 Run cleanup only for your own project, with `--project <dir>`, and only at a milestone close or a hand-over. Never run it at the start of a chat, on a schedule, or because the drive looks full; the SessionStart line does not offer it. One cleanup runs at a time machine-wide: exit 75 (busy) means skip it, never retry in a loop. Never run it alongside a mass `rm -rf` or another big sweep of the same drive.
 
-Show the list and ask. Run `--apply <id>` only after the user's yes, with `--skip` for anything declined. Space returns only when the user empties the Trash.
+Review the list yourself, `--skip` anything that is evidence, unfinished work or not clearly yours, then run `--apply <id>` and report what moved in one line. Items go to the volume Trash and stay restorable; never empty the Trash. Space returns only when the user empties it.
 
-At a milestone close, stop your VMs and simulators after their job, delete your throwaway guests, and remove your own merged worktrees, finished job and build output and scratch that can be rebuilt; keep evidence and unfinished work. Then offer the rest of your project's candidates, moving them to the Trash with `--apply` only after the user's yes.
+At a milestone close, stop your VMs and simulators after their job, delete your throwaway guests, and remove your own merged worktrees, finished job and build output and scratch that can be rebuilt; keep evidence and unfinished work. Then move the rest of your project's eligible candidates to the Trash with `--apply`, skipping anything you are unsure of, and report the moved list.
