@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.0 - 16 December 2026
+
+- Calendar version numbering (`YYYY.M.N`); no change in behaviour. The command and installation contracts are unchanged.
+
 ## 2.2.0
 
 - Add declared work lanes. Schema v2 gains an optional `lanes` object naming, per check, the host kind (`linux`, `windows` or `mac`), the command and, for `mac`, the reason. `clean-development lanes [--check] [--json] [--project DIR]` prints each lane with the command line for this machine, taken from the machine's own `runners.json`, and flags missing declarations. It never runs anything. An invalid `lanes` block is ignored by cleanup, so it cannot change what cleanup may move.

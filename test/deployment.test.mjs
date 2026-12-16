@@ -470,7 +470,7 @@ test("an install holding the 1.1.0 release accepts and activates the current rel
   assert.equal(version.stdout.trim(), VERSION, version.stderr);
 });
 
-test("an install holding 2.1.0 (before lanes) accepts 2.2.0 and runs lanes and the hook from the staged release", () => {
+test("an install holding 2.1.0 (before lanes) accepts the current release and runs lanes and the hook from the staged release", () => {
   const s = sim({ mounted: false }), previous = "2.1.0", old = path.join(s.root, "previous-package");
   assert.notEqual(VERSION, previous, "lanes bytes need a new version");
   fs.cpSync(plugin, old, { recursive: true, filter: (p) => !p.includes(`${path.sep}node_modules`) && !p.includes(`${path.sep}.git`) });
