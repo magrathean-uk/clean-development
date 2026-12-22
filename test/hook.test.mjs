@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { hook, cli, mk, plugin, runtime, sim, snapshot } from "./helpers.mjs";
+import { hook, cli, mk, plugin, refuseMountedVolume, runtime, sim, snapshot } from "./helpers.mjs";
 
 function context(result) {
   assert.equal(result.status, 0, result.stderr); assert.equal(result.stderr, "");
@@ -16,7 +16,7 @@ function context(result) {
 test("SessionStart supplies one context line for each harness and routing mode without writing", () => {
   for (const mounted of [true, false]) for (const harness of ["claude", "codex"]) {
     const s = sim({ mounted });
-    mk(path.join(s.home, "dev/machine/state/clean-development/lifecycle.lock"), "old state stays");
+    const lock = mk(path.join(s.home, "dev/machine/state/clean-development/lifecycle.lock"), "old state stays");
     const before = snapshot(s.root), began = Date.now();
     const text = context(hook(s, "session-start", harness));
     assert.ok(Date.now() - began < 1000, "context exits within 1 s");
@@ -26,7 +26,14 @@ test("SessionStart supplies one context line for each harness and routing mode w
     assert.deepEqual(snapshot(s.root), before);
     context(cli(s, ["hook", "session-start", harness]));
     assert.deepEqual(snapshot(s.root), before);
+    assert.equal(fs.readFileSync(lock, "utf8"), "old state stays");
+    assert.deepEqual(fs.readdirSync(path.dirname(lock)), ["lifecycle.lock"]);
   }
+});
+
+test("fixtures are refused on a mounted volume, but may hold a Volumes folder of their own", () => {
+  assert.throws(() => refuseMountedVolume("/Volumes/clean-development-no-such-volume/scratch"), /internal disk.*mktemp -d \/tmp\/cdt/);
+  refuseMountedVolume(path.join(sim().vol, "not-created"));
 });
 
 test("Stop, SessionEnd and invalid invocations exit 0 silently and preserve the fixture", () => {
