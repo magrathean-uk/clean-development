@@ -35,14 +35,18 @@ export function loadRunners(env = process.env) {
   if (r.text === undefined) return { file, runners: {}, note: r.code === "ENOENT" ? "no runners file" : `runners file unreadable (${r.code})` };
   let raw;
   try { raw = JSON.parse(r.text); } catch { return { file, runners: {}, note: "runners file unreadable (invalid JSON)" }; }
-  const runners = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { file, runners: {}, note: "runners file must hold an object of hosts" };
+  const runners = {}, notes = [];
   let skipped = 0;
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const h of HOSTS) if (Array.isArray(raw[h])) {
+  for (const h of Object.keys(raw)) {
+    if (!HOSTS.includes(h)) notes.push(`unknown host ${clean(h)} ignored`);
+    else if (!Array.isArray(raw[h])) notes.push(`${h} must be a list of prefixes`);
+    else {
       runners[h] = raw[h].filter((p) => { const ok = typeof p === "string" && p.trim() && validPrefix(p); if (!ok) skipped++; return ok; });
     }
   }
-  return { file, runners, ...(skipped ? { note: `${skipped} unusable runner prefix(es) ignored` } : {}) };
+  if (skipped) notes.push(`${skipped} unusable runner prefix(es) ignored`);
+  return { file, runners, ...(notes.length ? { note: notes.join("; ") } : {}) };
 }
 
 // A prefix is plain words: no quotes, backslashes, $ or backticks, so no placeholder can sit inside a quoted or expanded

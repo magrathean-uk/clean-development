@@ -32,6 +32,7 @@ export function validateLanes(lanes) {
     for (const k of Object.keys(l)) if (!["host", "cmd", "reason"].includes(k)) errors.push(`${at}: unknown key ${k}`);
     if (!LANE_HOSTS.includes(l.host)) errors.push(`${at}: host must be linux, windows or mac`);
     if (typeof l.cmd !== "string" || !l.cmd.trim() || chars(l.cmd) > 500 || !noControl(l.cmd)) errors.push(`${at}: cmd must be one line of 1 to 500 characters`);
+    else if (/^\s*-/.test(l.cmd)) errors.push(`${at}: cmd must not start with a hyphen`);
     if (l.reason !== undefined && (typeof l.reason !== "string" || chars(l.reason) > 300 || !noControl(l.reason))) errors.push(`${at}: reason must be one line of up to 300 characters`);
     else if (l.host === "mac" && !(typeof l.reason === "string" && l.reason.trim())) errors.push(`${at}: a mac lane needs a reason`);
   }
