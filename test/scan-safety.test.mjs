@@ -154,7 +154,7 @@ test("finding 1: the lock is a kernel lock: an outside holder makes every heavy 
       assert.equal(run.stderr, "clean-development: busy\n");
       assert.equal(run.stdout, "");
     }
-    assert.equal(cli(s, ["report", "--check"]).status, 0, "report --check takes no lock");
+    assert.equal(cli({ ...s, env: { ...s.env, DEVCACHE: s.ext } }, ["report", "--check"]).status, 0, "report --check takes no lock");
   } finally { release(); }
   await waitFor(() => !held(s));
   assert.equal(cli(s, ["cleanup"]).status, 0, "a killed holder leaves nothing to reclaim");
@@ -216,7 +216,7 @@ test("cleanup and report re-exec once under taskpolicy -b; exit codes and output
     assert.equal(busy.stderr, "clean-development: busy\n");
   } finally { release(); }
   fs.rmSync(log, { force: true });
-  assert.equal(cli({ ...s, env }, ["report", "--check"]).status, 0);
+  assert.equal(cli({ ...s, env: { ...env, DEVCACHE: s.ext } }, ["report", "--check"]).status, 0);
   assert.equal(fs.existsSync(log), false);
   // A taskpolicy that fails passes its status through; the operation is not run again in the foreground.
   const failing = fakeTaskpolicy(s, "echo 'taskpolicy: cannot set' >&2\nexit 1");

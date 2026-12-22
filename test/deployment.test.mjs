@@ -872,10 +872,17 @@ for (const mounted of [false, true]) {
     const installed = JSON.parse(run("/bin/sh", [installer, "--config"]));
     const wrapper = path.join(s.home, "dev/machine/bin/clean-development");
     assert.equal(run(wrapper, ["version"]).trim(), VERSION);
-    assert.equal(JSON.parse(run(wrapper, ["report", "--check", "--json"])).mode, mounted ? "external" : "internal");
+    // The start-up file does not source env.zsh yet, so the check must fail.
+    const unloaded = spawnSync(wrapper, ["report", "--check", "--json"], { cwd: s.root, env, encoding: "utf8", timeout: 15000 });
+    assert.equal(unloaded.status, 1, unloaded.stdout + unloaded.stderr);
+    assert.equal(JSON.parse(unloaded.stdout).mode, mounted ? "external" : "internal");
+    assert.deepEqual(JSON.parse(unloaded.stdout).routing.map((row) => row.name), ["DEVCACHE"]);
     for (const file of hookSettings) assert.equal(JSON.parse(fs.readFileSync(file)).hooks.SessionStart.length, 1);
     fs.appendFileSync(startup, '[ -r "$HOME/dev/machine/env.zsh" ] && . "$HOME/dev/machine/env.zsh"\n');
     assert.equal(run("/bin/zsh", ["-fc", '. "$HOME/.zshenv"; printf "%s %s" "$EXISTING_SHELL_SETTING" "$CLEAN_DEV_MODE"']), `kept ${mounted ? "external" : "internal"}`);
+    const loaded = JSON.parse(run("/bin/zsh", ["-fc", '. "$HOME/.zshenv"; "$HOME/dev/machine/bin/clean-development" report --check --json']));
+    assert.equal(loaded.mode, mounted ? "external" : "internal");
+    assert.deepEqual(loaded.routing, []);
     fs.renameSync(src, `${src}-moved`);
     const record = fs.readFileSync(installed.rollbackRecord, "utf8");
     assert.match(record, /From version: none/);
