@@ -1,6 +1,6 @@
 <h1 align="center">Clean Development</h1>
 
-<p align="center">Routes development caches, build output and scratch files to configured storage, and clears them safely.</p>
+<p align="center">Routes development caches and scratch files to configured storage, and moves finished worktrees and jobs to the Trash after you approve.</p>
 
 <p align="center">
   <a href="https://github.com/magrathean-uk/clean-development/tree/main/docs">Documentation</a> ·
@@ -8,7 +8,7 @@
 </p>
 
 - Built for macOS workstations that run Claude Code or Codex. OpenCode gets the environment routing only.
-- Three parts: shell routing in `env.zsh`, three commands (`report`, `cleanup`, `layout`) and a SessionStart hook that prints one context line.
+- Three parts: shell routing in `env.zsh`, the `report`, `cleanup`, `layout` and `lanes` commands, and a SessionStart hook that prints one context line.
 - Nothing deletes files: `cleanup` moves approved items to the volume Trash, and nothing runs when a session ends.
 - Node.js 20.12 or later, no npm dependencies. GitHub is the source distribution; there is no npm package.
 
@@ -25,18 +25,37 @@
 ```sh
 git clone https://github.com/magrathean-uk/clean-development.git
 cd clean-development
-./install.sh --dry-run --config   # preview
-./install.sh --config             # install the runtime and environment files
-clean-development version
 ```
 
-The installer keeps a rollback record, so an install can be undone. Source `env.zsh` from your shell startup file as described in [usage](docs/usage.md).
+Edit `machine/storage.conf` before you install. The sample looks for an external volume called `External`: set `EXTERNAL_VOLUME`, `EXTERNAL_ROOT`, `LAB_ROOT` and `MODELS_ROOT` to match your drive. When the drive is absent, everything goes to the internal root. After the install, `~/dev/machine/storage.conf` is the file to edit.
+
+```sh
+./install.sh --dry-run --config   # preview
+./install.sh --config             # install the runtime and environment files
+```
+
+Caches that exist already are not moved, so the first builds and downloads start empty; see [before you install](docs/usage.md#before-you-install).
+
+Add this line to the startup file your shell loads (`~/.zshenv` for zsh, `~/.bash_profile` or `~/.bashrc` for Bash):
+
+```sh
+[ -r "$HOME/dev/machine/env.zsh" ] && . "$HOME/dev/machine/env.zsh"
+```
+
+Open a new shell, which now has the command on its `PATH`, and check the result:
+
+```sh
+clean-development version
+clean-development report --check
+```
+
+The installer keeps a rollback record, so an install can be [undone](docs/install-and-undo.md).
 
 ## Features
 
-- Routes cache, build and scratch locations by `storage.conf`: the external volume when it is mounted and writable, the internal root otherwise.
+- Routes download and compiler caches by `storage.conf`: to the external volume when it is mounted and its cache folder is writable, to the internal root otherwise. Build folders move only when you point a build at `$CLEAN_DEV_BUILDS` or `$XCODE_DERIVED_DATA_PATH`.
 - `clean-development report` prints free space, storage sizes and routing problems; `report --check` checks routing without measuring.
-- `clean-development cleanup` lists what could be cleared and changes nothing; `cleanup --apply <id>` moves the approved items to the Trash.
+- `clean-development cleanup` lists clean merged Git worktrees and finished jobs in the tool's work folder and, with `--project`, build or dependency folders that the project declares and that lie in a cache root. It moves nothing; `cleanup --apply <id>` moves the approved items to the Trash. Everything else in shared caches and session scratch is never offered.
 - `clean-development layout --check` compares the development folders with the layout in `storage.conf`.
 - `clean-development lanes` prints which host kind runs each of a project's declared checks.
 - Installs as an immutable versioned copy with rollback and recovery, and merges its SessionStart hook without touching unrelated entries.
