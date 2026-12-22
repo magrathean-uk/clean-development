@@ -454,6 +454,7 @@ test("missing and mismatched ids refuse with exit 3 and no writes", () => {
     const run = cli(s, ["cleanup", ...args]);
     assert.equal(run.status, 3, run.stderr);
     assert.match(run.stderr, /cleanup refused:/);
+    assert.doesNotMatch(run.stderr, /\b[0-9a-f]{12}\b/, "a refusal must not hand out an ID that nobody has reviewed");
     console.log(`negative approval: exit ${run.status}; ${run.stderr.trim()}`);
     assert.deepEqual(snapshot(s.root), before);
   }
