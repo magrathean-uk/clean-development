@@ -161,6 +161,8 @@ export function withLock(lockPath, fn, { boot = bootIdentity() } = {}) {
     const data = Buffer.from(JSON.stringify(body));
     let off = 0;
     while (off < data.length) off += fs.writeSync(fd, data, off, data.length - off, off);
+    // The receipts that follow are durable, so a power cut must not leave a published lock with an empty body.
+    fs.fsyncSync(fd);
     testStop("acquire:before-link");
     if (refused("link")) throw errnoError("EPERM");
     fs.linkSync(tmp, lockPath);
