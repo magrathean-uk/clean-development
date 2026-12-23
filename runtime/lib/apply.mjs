@@ -66,7 +66,7 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
   }
   // No writes, including creating the Trash, until the complete list matches.
   const result = cleanup(env, { project, now });
-  if (result.incomplete) return { status: 3, error: "cleanup refused: rescan incomplete (time budget reached); nothing moved" };
+  if (result.incomplete) return { status: 3, error: "cleanup refused: rescan incomplete (time budget reached); nothing moved. Select one project with --project, or raise CLEAN_DEV_CLEANUP_BUDGET_S" };
   if (id !== result.id) return { status: 3, error: "cleanup refused: list changed or id does not match; nothing moved. Run the preview again with the same --project and review the new list" };
   const excluded = new Set();
   if (skip !== undefined) {

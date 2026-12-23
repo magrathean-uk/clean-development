@@ -161,11 +161,24 @@ test("an invalid or unreadable project file withholds its folders with the reaso
   }
   const s = setup(), now = future(), project = claim(s, "owner", {}), file = path.join(project, ".clean-development.json");
   fs.writeFileSync(file, '{"schemaVersion":2,"buildDir":["out"]}');
-  has(cleanup(s.env, { now }), `skipped: worktrees, jobs and claims of ${project} (invalid .clean-development.json: unknown key buildDir)`);
-  has(cleanup(s.env, { project, now }), `skipped: ${project} (the project file ${file} is invalid: unknown key buildDir)`);
+  has(cleanup(s.env, { now }), `skipped: worktrees, jobs and claims of ${project} (invalid .clean-development.json: unknown key "buildDir")`);
+  has(cleanup(s.env, { project, now }), `skipped: ${project} (the project file ${file} is invalid: unknown key "buildDir")`);
   fs.rmSync(file);
   fs.mkdirSync(file);
   has(cleanup(s.env, { now }), `skipped: worktrees, jobs and claims of ${project} (unreadable .clean-development.json: not a regular file)`);
+});
+
+test("a declared folder that is or holds the project's Git data is never offered", () => {
+  const s = setup(), now = future(), project = path.join(s.ext, "builds", "checkout"), build = folder(path.join(project, "out"));
+  git(s, project, "init", "-q", "-b", "main");
+  mk(path.join(project, ".git", "own", "file"));
+  fs.symlinkSync(".git", path.join(project, "whole"));
+  fs.symlinkSync(path.join(".git", "own"), path.join(project, "part"));
+  fs.symlinkSync(".", path.join(project, "all"));
+  mk(path.join(project, ".clean-development.json"), '{"schemaVersion":2,"buildDirs":["out","whole","part","all"]}');
+  const result = cleanup(s.env, { project, now });
+  assert.deepEqual(paths(result), [build]);
+  for (const dir of [project, path.join(project, ".git"), path.join(project, ".git", "own")]) has(result, `skipped: ${dir} (it is or holds the project's Git data)`);
 });
 
 test("claims are found in worktrees and explicit projects and resolve directory symlinks", () => {

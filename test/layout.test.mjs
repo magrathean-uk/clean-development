@@ -503,9 +503,9 @@ test("cleanup honours the keep marker and never lists keep folders", () => {
   const plain = job("plain"), marked = job("marked"), nested = job("nested");
   mk(path.join(marked, ".clean-development-keep"), "");
   mk(path.join(nested, "release", ".clean-development-keep"), "");
-  const build = path.join(s.ext, "builds", "c-0123456789ab");
+  const build = path.join(s.ext, "builds", "marked");
   mk(path.join(build, "release", ".clean-development-keep"), "");
-  const unmarked = path.join(s.ext, "builds", "c-abcdefabcdef"), project = path.join(s.home, "dev", "source", "proj");
+  const unmarked = path.join(s.ext, "builds", "unmarked"), project = path.join(s.home, "dev", "source", "proj");
   mk(path.join(unmarked, "obj"));
   mk(path.join(project, ".clean-development.json"), '{"schemaVersion":2,"buildDirs":["marked","unmarked"]}');
   fs.symlinkSync(build, path.join(project, "marked"));

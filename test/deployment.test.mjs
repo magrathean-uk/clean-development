@@ -465,7 +465,7 @@ test("an install holding 2.1.0 (before lanes) accepts the current release and ru
   const proj = path.join(s.root, "lanes-proj"); mk(path.join(proj, ".git", "HEAD"), "ref: refs/heads/main\n");
   mk(path.join(proj, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { t: { host: "linux", cmd: "make test" } } }));
   const lanes = spawnSync(bin, ["lanes", "--project", proj], { cwd: s.root, env, encoding: "utf8", timeout: 10000 });
-  assert.equal(lanes.status, 0, lanes.stderr); assert.match(lanes.stdout, /cd .*lanes-proj && make test/);
+  assert.equal(lanes.status, 0, lanes.stderr); assert.match(lanes.stdout, /cd .*lanes-proj && eval 'make test'/);
   const hook = spawnSync(hookShimPath(s.env), ["session-start", "claude"], { cwd: proj, env, encoding: "utf8", timeout: 10000 });
   assert.equal(hook.status, 0, hook.stderr); assert.match(hook.stdout, /; lanes: linux 1, windows 0, mac 0/);
 });

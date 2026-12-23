@@ -176,7 +176,7 @@ export function commonDir(dir) {
 // declared folder behind an ignored name has the path null.
 function readProject(project, view) {
   const file = path.join(project, CONFIG), unusable = (word, message) => ({ project, file, enabled: false, declared: [], problem: { word, message } });
-  const { text, code, message } = readSmallFile(file, 1024 * 1024);
+  const { text, code, message } = readSmallFile(file);
   if (code === "ENOENT") return null;
   if (text === undefined) return unusable("unreadable", message);
   try {
@@ -303,6 +303,9 @@ function claimRefusal(a, item) {
   if (claimsUncertain(a)) return "another project that was not read may declare it";
   const root = a.roots.find((dir) => inside(dir, item));
   if (!root) return OUTSIDE_CACHE;
+  // The name .git is refused in the project file already; a link or another spelling must not reach the same data.
+  if (item.split(path.sep).some((part) => nameKey(part) === ".git") || [checkoutGitDir(a.scope), a.common(a.scope)].some((dir) => dir && overlaps(dir, item)))
+    return "it is or holds the project's Git data";
   const [area, name] = path.relative(root, item).split(path.sep), key = nameKey(item);
   if (["builds", "scratch"].includes(nameKey(area)) && SESSION_KEY.test(name)) return "the folder of an agent session";
   if (SHARED_FOLDERS.map((folder) => path.join(root, folder)).some((dir) => {

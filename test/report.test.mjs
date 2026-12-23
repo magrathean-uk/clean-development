@@ -168,7 +168,7 @@ test("report inventories both mode roots, drives and escaped caches without writ
     if (mounted) assert.ok(result.caches.some((c) => c.path === path.join(s.vol, ".cache")));
     assert.match(reportText(result), /internal free: [\d,.]+ (?:B|KiB|MiB|GiB|TiB|PiB)/);
     assert.match(reportText(result), mounted ? /^external cache: [\d,.]+ [KM]?i?B \(/m : /^external free: not connected \(.*\)$/m);
-    assert.match(reportText(result), mounted ? /^external free: [\d,.]+ / : /^external cache: not connected \(.*\)$/m);
+    assert.match(reportText(result), mounted ? /^external free: [\d,.]+ /m : /^external cache: not connected \(.*\)$/m);
     assert.deepEqual(result.drives.map((d) => d.mounted), [true, mounted]);
     for (const args of [["report"], ["report", "--json"], ["report", "--check"]]) {
       const run = cli(s, args);

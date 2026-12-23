@@ -200,8 +200,16 @@ test("clean-up never selects a candidate whose path or contents include an ignor
   doneJob(work, "proj", "private-run");                      // ignored task
   const mixed = doneJob(work, "proj", "mixed");
   mk(path.join(mixed, "private-data", "file"));              // ignored contents
+  const app = path.join(s.home, "dev", "source", "app"), holder = path.join(s.ext, "builds", "app");
   mk(path.join(s.ext, "builds", "private-build", "obj"));    // ignored cache folder
-  mk(path.join(s.ext, "builds", "c-abcdefabcdef", "secret", "private.key"));
+  mk(path.join(holder, "secret", "private.key"));
+  fs.symlinkSync(path.join(s.ext, "builds", "private-build"), path.join(app, "one"));
+  fs.symlinkSync(holder, path.join(app, "two"));
+  mk(path.join(app, ".clean-development.json"), '{"schemaVersion":2,"buildDirs":["one","two"]}');
+  const claimed = cleanup(s.env, { project: app, now });
+  assert.deepEqual(claimed.items, []);
+  assert.ok(claimed.skipped.some((x) => x.startsWith(`skipped: ${holder} (contains a name that the ignore pattern `)));
+  assert.equal(claimed.skipped.some((x) => /private-build|private\.key/.test(x)), false, "ignored names are not reported");
   const r = cleanup(s.env, { now });
   assert.deepEqual(r.items.map((i) => i.path), [plain]);
   assert.ok(r.skipped.some((x) => x.startsWith(`skipped: ${mixed} `)));
@@ -218,7 +226,7 @@ function raceApply(inject) {
   assert.deepEqual(list.items.map((i) => i.path), [job]);
   const fsync = fs.fsyncSync;
   let injected = false;
-  // The manifest line is synced right before the move; change the candidate at that moment.
+  // The start of the manifest is synced before the item is checked again; change the candidate at that moment.
   fs.fsyncSync = (fd) => { fsync(fd); if (!injected) { injected = true; inject(job); } };
   let result;
   try { result = applyCleanup(s.env, { id: list.id, now }); } finally { fs.fsyncSync = fsync; }
@@ -228,7 +236,7 @@ function raceApply(inject) {
 function trashManifests(s) {
   const trash = path.join(s.vol, ".Trashes", String(process.getuid()));
   if (!fs.existsSync(trash)) return [];
-  return fs.readdirSync(trash).map((d) => fs.readFileSync(path.join(trash, d, "MANIFEST.txt"), "utf8"));
+  return fs.readdirSync(trash).map((d) => fs.readFileSync(path.join(trash, d, "MANIFEST.txt"), "utf8").split("\n").filter((line) => line && !line.startsWith("# ")).join("\n"));
 }
 
 test("a keep marker added during apply stops the move and retracts the manifest entry", () => {
@@ -317,6 +325,7 @@ test("a redirected internal work root is not exported, selected or cleaned", () 
   assert.deepEqual(cleanup(s.env, later).items, []);
   // A real ~/dev/work is the work root. ~/dev/machine no longer is, but work that was started there is still found.
   const plain = sim({ mounted: false }), earlier = doneJob(path.join(plain.home, "dev", "machine"), "old", "finished");
+  fs.mkdirSync(path.join(plain.home, "dev", "source", "old"), { recursive: true });
   for (const shell of SHELLS) assert.equal(shellVar(plain, shell, "CLEAN_DEV_WORK"), path.join(plain.home, "dev", "work"), shell);
   assert.equal(runtimeWork(plain), path.join(plain.home, "dev", "work"));
   assert.deepEqual(cleanup(plain.env, later).items.map((i) => i.path), [earlier]);

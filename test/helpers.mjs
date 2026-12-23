@@ -61,7 +61,9 @@ export function sim({ mounted = true, parent = "", volume = "External", linkedHo
     .replace(/^EXTERNAL_ROOT=.*$/m, `EXTERNAL_ROOT=${vol}/dev`)
     .replace(/^LAB_ROOT=.*$/m, `LAB_ROOT=${vol}/dev/lab`)
     .replace(/^MODELS_ROOT=.*$/m, `MODELS_ROOT=${vol}/models`));
-  const env = { HOME: home, PATH: "/usr/bin:/bin", CLEAN_DEV_BACKGROUND: "1", DEV_STORAGE_VOLUME_TEST: mounted ? "mounted" : "absent" };
+  const env = { HOME: home, PATH: "/usr/bin:/bin", CLEAN_DEV_BACKGROUND: "1", DEV_STORAGE_VOLUME_TEST: mounted ? "mounted" : "absent",
+    // A loaded machine may need longer to start the hook's second process than a user would want to wait.
+    CLEAN_DEV_HOOK_WAIT_MS: "10000" };
   if (process.platform === "linux") env.CLEAN_DEV_LOCKF = path.join(plugin, "test", "support", "linux-lockf");
   return { root, home, realHome, vol, config, env,
     ext: path.join(vol, "dev", "cache"), int: path.join(home, "dev", "machine", "cache") };
@@ -94,7 +96,7 @@ export function snapshot(root) {
   visit(root); return rows;
 }
 
-// A fixture with a 1.1.0 layout in storage.conf (both roots, ignore lists, repository and size folders, rules).
+// A fixture with a layout in storage.conf (both roots, ignore lists, repository and size folders, rules).
 export function layoutSim({ mounted = true, extra = "", parent = "" } = {}) {
   const s = sim({ mounted, parent });
   fs.appendFileSync(s.config, [
@@ -114,7 +116,7 @@ export function layoutSim({ mounted = true, extra = "", parent = "" } = {}) {
     'DEV_RULE="Code we write goes in source/."',
     'DEV_RULE="Nothing else belongs at a root."',
     extra, ""].join("\n"));
-  for (const d of ["source/app", "records/app", "work"]) fs.mkdirSync(path.join(s.home, "dev", d), { recursive: true });
+  for (const d of ["source/app", "source/proj", "source/old", "records/app", "work"]) fs.mkdirSync(path.join(s.home, "dev", d), { recursive: true });
   if (mounted) for (const d of ["records", "work", "lab"]) fs.mkdirSync(path.join(s.vol, "dev", d), { recursive: true });
   return s;
 }

@@ -512,7 +512,7 @@ test("finding 11: a list id from a 1.1.1 preview still applies after upgrade (sa
   assert.equal(preview.id, id);
   const result = applyCleanup(s.env, { id, project: a, now });
   assert.equal(result.status, 0, JSON.stringify(result));
-  assert.equal(fs.existsSync(item), false);
+  assert.deepEqual(fs.readdirSync(item), [], "an empty folder keeps the project's link working");
   const contract = fs.readFileSync(path.join(runtime, "..", "CONTRACT.md"), "utf8");
   assert.match(contract, /^\| 3 \| Cleanup apply refused .*rescan.*no moves/m);
   assert.doesNotMatch(contract, /cleanup-lists|saved list/);
