@@ -208,6 +208,15 @@ test("a finished group is offered whole only when every task in it is finished",
     `skipped: ${secret} (.done here, but a job in it is not finished)`]));
 });
 
+test("the jobs of an opted-out project get one line with the reason", () => {
+  const s = setup();
+  declare(s, "optout", [], { enabled: false });
+  doneJob(s, "optout", "finished");
+  const result = cleanup(s.env, { now: future() });
+  assert.deepEqual(paths(result), []);
+  assert.deepEqual(result.skipped, [`skipped: ${path.join(s.work, "jobs", "optout")} (the project file is disabled or invalid)`]);
+});
+
 test("a scoped run names each discovery error once, with or without claims", () => {
   const s = setup("DEV_IGNORE=\"hidden*\"\n"), now = future();
   const build = folder(path.join(s.ext, "builds", "app"));

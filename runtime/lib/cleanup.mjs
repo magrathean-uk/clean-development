@@ -353,7 +353,7 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
       const name = path.basename(group);
       if (scope && name !== path.basename(scope)) continue;
       const ownership = jobOwnership(repos, protectedProjects, name, scope);
-      if (ownership.blocked) continue;
+      if (ownership.blocked) { skip(group, "the project file is disabled or invalid"); continue; }
       if (ownership.ambiguous) {
         skipped.push(`skipped: ${group} (jobs of another repository named ${name})`);
         continue;
