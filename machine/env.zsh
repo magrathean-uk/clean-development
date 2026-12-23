@@ -186,7 +186,7 @@ done
 case "$INTERNAL_ROOT/" in "$EXTERNAL_CACHE/"*) __cd_conf_ok=0 ;; esac
 case "$EXTERNAL_CACHE/" in "$INTERNAL_ROOT/"*) __cd_conf_ok=0 ;; esac
 if [ "$__cd_conf_ok" != 1 ]; then
-  case $- in *i*) printf 'env.zsh: storage.conf is invalid (paths must be absolute, EXTERNAL_ROOT under /Volumes/%s); external storage disabled\n' "$EXTERNAL_VOLUME" >&2 ;; esac
+  case $- in *i*) printf 'env.zsh: storage.conf is invalid; external storage disabled. For the cause, run: clean-development report --check\n' >&2 ;; esac
   INTERNAL_ROOT="$DEVMACHINE/cache"
   case "$DEV_EXTERNAL" in /*) ;; *) DEV_EXTERNAL="/Volumes/$EXTERNAL_VOLUME/dev" ;; esac
 fi
@@ -335,7 +335,7 @@ if [ -n "$__cd_key" ]; then
   export CLEAN_DEV_SCRATCH CLEAN_DEV_BUILDS
   __cd_ensure_dir "$CLEAN_DEV_BUILDS"
   if [ ! -d "$CLEAN_DEV_SCRATCH/tmp" ] && [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ]; then
-    (umask 077; mkdir -p "$CLEAN_DEV_SCRATCH/tmp") 2>/dev/null
+    (umask 077; mkdir -p "$CLEAN_DEV_SCRATCH/tmp") 2>/dev/null || :
   fi
   if [ -d "$CLEAN_DEV_SCRATCH/tmp" ] || [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ]; then
     TMPDIR="$CLEAN_DEV_SCRATCH/tmp"; export TMPDIR
