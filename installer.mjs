@@ -85,14 +85,27 @@ function hookTargets(env) {
   return [{ harness: "claude", path: path.join(homeDir(env), ".claude", "settings.json") },
     { harness: "codex", path: path.join(homeDir(env), ".codex", "hooks.json") }];
 }
+// The Codex merge reads config.toml with tomllib (Python 3.11 or later), which the Python of macOS can lack. Takes the
+// first Python that has it, and otherwise the first that starts.
+function findPython(env) {
+  let oldPython;
+  for (const command of ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3", "/usr/bin/python3"]) {
+    const probe = spawnSync(command, ["-I", "-B", "-c", "import sys\ntry:\n    import tomllib\nexcept ImportError:\n    sys.exit(3)"], {
+      env: { ...env, PYTHONHOME: "", PYTHONPATH: "" }, encoding: "utf8", timeout: 5000
+    });
+    if (probe.status === 0) return { python: command, hasTomllib: true };
+    if (probe.status === 3) oldPython ??= command;
+  }
+  return { python: oldPython ?? "python3", hasTomllib: false };
+}
 function plannedHooks(src, env) {
-  const python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].find((p) => fs.existsSync(p)) || "python3";
+  const { python, hasTomllib } = findPython(env);
   return hookTargets(env).map((target) => {
     const { bytes, mode } = activationState(homeDir(env), target.path);
     const result = spawnSync(python, ["-I", "-B", path.join(src, "scripts", "plan-hooks.py"), src, target.harness, target.path], {
       env: { ...env, PYTHONHOME: "", PYTHONPATH: "" }, encoding: "utf8", timeout: 10000
     });
-    if (result.status !== 0 || result.error) throw new Error(`hook preflight: ${result.stderr || result.error?.message || result.status}`);
+    if (result.status !== 0 || result.error) throw new Error(`hook preflight: ${String(result.stderr || result.error?.message || result.status).trimEnd()}${hasTomllib || target.harness !== "codex" ? "" : "; the Codex merge needs Python 3.11 or later on PATH"}`);
     // Preserve an already-current document byte for byte, including its permissions.
     const data = bytes !== null && JSON.stringify(JSON.parse(bytes)) === JSON.stringify(JSON.parse(result.stdout)) ? bytes : result.stdout;
     return { path: target.path, data, mode: mode ?? 0o600, plannedBefore: { hash: bytes === null ? null : hash(bytes), mode } };
@@ -192,14 +205,26 @@ function privateSidecars(src, env) {
   return files;
 }
 
+// The refusal of a path at or below the home folder. It names the first symbolic link on the way, if there is one.
+function unsafePath(message, home, target) {
+  let p = path.resolve(home);
+  for (const part of ["", ...path.relative(p, target).split(path.sep)]) {
+    p = path.join(p, part);
+    if (lstatOrNull(p)?.isSymbolicLink()) return new Error(`${message} (${p} is a symbolic link; the installer does not write through links)`);
+  }
+  return new Error(message);
+}
 function activationState(home, file) {
-  if (!safeDirectory(home, path.dirname(file))) throw new Error(`unsafe activation target: ${file}`);
+  if (!safeDirectory(home, path.dirname(file))) throw unsafePath(`unsafe activation target: ${file}`, home, file);
   let st;
   try { st = fs.lstatSync(file); } catch (e) { if (e.code !== "ENOENT") throw e; }
-  if (st && (!st.isFile() || st.isSymbolicLink())) throw new Error(`unsafe activation target: ${file}`);
+  if (st && (!st.isFile() || st.isSymbolicLink())) throw unsafePath(`unsafe activation target: ${file}`, home, file);
   return { bytes: st ? fs.readFileSync(file) : null, mode: st ? st.mode & 0o777 : null };
 }
 function saveJournal(file, journal) { writeFileAtomic(file, JSON.stringify(journal, null, 2) + "\n", 0o600, { durable: true }); }
+
+// An entry whose bytes and mode the install leaves as they were is not written, so it is not restored either.
+const unchangedEntry = (entry) => entry.beforeHash === entry.afterHash && entry.beforeMode === entry.afterMode;
 
 // Recovery touches only intended activation files, only if their current bytes are this transaction's
 // output (or already restored). A concurrent/user edit is a conflict, never overwritten by rollback.
@@ -208,7 +233,7 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
   const allowed = new Set(ownedFiles(env)), conflicts = [], preserved = [];
   const conflict = (file) => (acceptCurrent ? preserved : conflicts).push(file);
   for (const entry of [...journal.files].reverse()) {
-    if (!entry.intent) continue;
+    if (!entry.intent || unchangedEntry(entry)) continue;
     if (!allowed.has(entry.path) || !safeDirectory(homeDir(env), path.dirname(entry.path))) throw new Error("unsafe recovery target");
     const st = lstatOrNull(entry.path);
     if (st && (!st.isFile() || st.isSymbolicLink())) { conflict(entry.path); continue; }
@@ -252,7 +277,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   const useSourcePolicy = config && (replaceConfig || !lstatOrNull(policyFile));
   const conf = loadConf(env, useSourcePolicy ? { text: fs.readFileSync(path.join(src, "machine", "storage.conf"), "utf8") } : {});
   if (!conf.valid) throw new Error(`storage.conf invalid: ${conf.errors.join("; ")}`);
-  if (!safeDirectory(home, machine)) throw new Error("unsafe machine directory topology");
+  if (!safeDirectory(home, machine)) throw unsafePath("unsafe machine directory topology", home, machine);
   if (lstatOrNull(dest) && treeDigest(dest) !== digest) throw new Error(`immutable release differs: ${dest}; bump the version, never replace active bytes`);
   const node = quote(path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath);
   const cli = quote(path.join(dest, "bin", "clean-development.mjs")), fallback = quote(path.join(dest, "bin", "clean-development"));
@@ -268,7 +293,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   recordDir = checkedRecordDir(recordDir || path.join(machine, "runtime", "clean-development", "rollback"));
   for (const file of files) {
     const st = lstatOrNull(file.path);
-    if (!safeDirectory(home, path.dirname(file.path)) || (st && (!st.isFile() || st.isSymbolicLink()))) throw new Error(`unsafe activation target: ${file.path}`);
+    if (!safeDirectory(home, path.dirname(file.path)) || (st && (!st.isFile() || st.isSymbolicLink()))) throw unsafePath(`unsafe activation target: ${file.path}`, home, file.path);
   }
   for (const dir of ["lib", "bin"]) for (const f of fs.readdirSync(path.join(runtime, dir)).filter((f) => f.endsWith(".mjs"))) check(process.execPath, ["--check", path.join(runtime, dir, f)], env);
   for (const f of ["cd-hook", "clean-development"]) check("/bin/sh", ["-n", path.join(runtime, "bin", f)], env);
@@ -338,6 +363,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
         }
         if ((current.bytes === null ? null : hash(current.bytes)) !== expected.beforeHash || current.mode !== expected.beforeMode)
           throw new Error(`activation conflict: ${file.path}`);
+        if (unchangedEntry(expected)) { onPhase(`file-${index}`); continue; }
         // Refused pre-activation edits are not ours to restore, even when they happen to
         // match the planned output. Journal write intent only after validating the backup.
         expected.intent = true; saveJournal(receipt, journal);
@@ -416,6 +442,7 @@ function parseBody(text) {
   try { const o = JSON.parse(text); return o && typeof o === "object" && !Array.isArray(o) && typeof o.token === "string" && o.token ? o : null; } catch { return null; }
 }
 const errText = (e) => [e?.syscall, e?.code || e?.message].filter(Boolean).join(" ");
+const lockAdvice = (file) => `: ${file}; when no installer is running, move this file to the Trash and run the command again`;
 // Returns "recovered" or "absent"; throws the refusal (logged with its busy record) and leaves the file on its inode.
 function recoverInstallerLock(env, name, { explicit }) {
   const file = installerLockPath(env, name), probe = probeLock(file);
@@ -427,23 +454,23 @@ function recoverInstallerLock(env, name, { explicit }) {
   };
   if (probe.state === "absent") return "absent";
   if (probe.state === "live") throw refuse("owner live (lock held)", liveRefusal(name, explicit), { cls: "live", owner: readJsonOrNull(file) });
-  if (probe.state !== "free") throw refuse(`unreadable (${probe.reason})`, `cannot read ${name}.lock (${probe.reason}); inspect manually; no files changed`, { cls: "unreadable", owner: null });
+  if (probe.state !== "free") throw refuse(`unreadable (${probe.reason})`, `cannot read ${name}.lock (${probe.reason}); inspect manually; no files changed${lockAdvice(file)}`, { cls: "unreadable", owner: null });
   try {
     let text;
     try { text = readHeldBody(probe.fd); } catch (e) {
-      throw refuse(`unreadable (${errText(e)})`, `cannot read ${name}.lock (${errText(e)}); inspect manually; no files changed`, { cls: "unreadable", owner: null });
+      throw refuse(`unreadable (${errText(e)})`, `cannot read ${name}.lock (${errText(e)}); inspect manually; no files changed${lockAdvice(file)}`, { cls: "unreadable", owner: null });
     }
     const owner = parseBody(text);
     if (!owner)
-      throw refuse("empty or unparseable body", `cannot verify old ${name}.lock owner; inspect manually; no files changed`, { cls: "unreadable", owner: null });
+      throw refuse("empty or unparseable body", `cannot verify old ${name}.lock owner; inspect manually; no files changed${lockAdvice(file)}`, { cls: "unreadable", owner: null });
     let line;
     if (owner.lockFormat === 2) line = recoveryLine(name, "reclaimed: owner exited (lock free)", owner);
     else {
       const legacy = { cls: "legacy", owner };
-      if (!explicit) throw refuse(`owner legacy pid ${owner.pid}`, `${name}.lock has a legacy owner (pid ${owner.pid}); only install.sh --recover ID recovers it; no files changed`, legacy);
+      if (!explicit) throw refuse(`owner legacy pid ${owner.pid}`, `${name}.lock has a legacy owner (pid ${owner.pid}); only install.sh --recover ID recovers it; no files changed: ${file}`, legacy);
       const dead = pidDead(owner.pid);
       if (dead === false) throw refuse(`owner legacy pid ${owner.pid} alive`, liveRefusal(name, true), legacy);
-      if (dead !== true) throw refuse(`owner legacy pid ${owner.pid} unverifiable`, `cannot verify old ${name}.lock owner; inspect manually; no files changed`, legacy);
+      if (dead !== true) throw refuse(`owner legacy pid ${owner.pid} unverifiable`, `cannot verify old ${name}.lock owner; inspect manually; no files changed${lockAdvice(file)}`, legacy);
       line = recoveryLine(name, "recovered explicitly (owner dead)", owner);
     }
     testStop("reclaim:before-unlink");
@@ -460,12 +487,12 @@ function recoverInstallerLock(env, name, { explicit }) {
     };
     let removed;
     try { removed = unlinkHeld(file, probe.fd, same); } catch (e) {
-      throw refuse(`cannot remove (${errText(e)}); owner pid ${owner.pid} token ${owner.token}`, `cannot remove ${name}.lock (${errText(e)}); inspect manually; no files changed`, { cls: owner.lockFormat === 2 ? "exited" : "legacy", owner });
+      throw refuse(`cannot remove (${errText(e)}); owner pid ${owner.pid} token ${owner.token}`, `cannot remove ${name}.lock (${errText(e)}); inspect manually; no files changed${lockAdvice(file)}`, { cls: owner.lockFormat === 2 ? "exited" : "legacy", owner });
     }
     // The same inode, whose body changed while this fd held its flock: probing it now would read this fd's own flock as
     // live, so the busy record names what the re-check read.
     if (!removed && changed)
-      throw refuse(`body changed between probe and unlink: ${changed.why}; owner pid ${owner.pid} token ${owner.token}`, `cannot verify old ${name}.lock owner; inspect manually; no files changed`, changed.busy);
+      throw refuse(`body changed between probe and unlink: ${changed.why}; owner pid ${owner.pid} token ${owner.token}`, `cannot verify old ${name}.lock owner; inspect manually; no files changed${lockAdvice(file)}`, changed.busy);
     // A replacement is another inode, so probing it does not conflict with the flock this fd holds on the old one.
     if (!removed)
       throw refuse(`replaced between probe and unlink; owner pid ${owner.pid} token ${owner.token}`, `${name}.lock was replaced during recovery and left; no files changed`, () => classifyHeld(file));
@@ -534,6 +561,17 @@ function recover(id, env, { acceptCurrent = false, rollback = false } = {}) {
     if (!journal || journal.id !== id || (rollback ? journal.status !== "committed" : ["committed", "rolled-back", "recovered-preserving-conflicts"].includes(journal.status))) throw new Error(rollback ? "no committed transaction with that ID" : "no unfinished transaction with that ID");
     return journal;
   };
+  // Rolling back an install below a newer one would restore only the files that the newer one left alone.
+  const refuseBelowLater = () => {
+    const root = path.dirname(dir);
+    const later = fs.readdirSync(root).filter((entry) => {
+      const receiptFile = path.join(root, entry, "receipt.json");
+      if (entry <= id || !lstatOrNull(path.join(root, entry))?.isDirectory() || !lstatOrNull(receiptFile)?.isFile()) return false;
+      const receipt = readJsonOrNull(receiptFile);
+      return receipt?.status === "committed" && receipt.id === entry;
+    }).sort().at(-1);
+    if (later) throw new Error(`a later install is still committed; roll back ${later} first; no files changed`);
+  };
   readJournal();
   requireStateFs(env);
   recoverStrandedGuard(env, { explicit: true });
@@ -541,7 +579,9 @@ function recover(id, env, { acceptCurrent = false, rollback = false } = {}) {
     recoverInstallerLock(env, INSTALL_LOCK, { explicit: true });
     const lock = installerLockPath(env, INSTALL_LOCK);
     const r = withLock(lock, () => {
-      const journal = readJournal(), result = restore(journal, dir, env, { acceptCurrent });
+      const journal = readJournal();
+      if (rollback) refuseBelowLater();
+      const result = restore(journal, dir, env, { acceptCurrent });
       try { removeStage(journal, env); } catch (e) { installerLog(env, `staging folder removal failed: ${e.message}`); }
       return result;
     });
