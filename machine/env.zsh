@@ -49,10 +49,29 @@ export CLEAN_DEV_VERSION=2026.12.0
 # ---- storage.conf (defaults first; the file may override every key) -------------------------------------------
 # The accepted key set matches the runtime's reader, so one file stays valid for both. Only the path keys route here;
 # the other keys are validated and ignored (keys the sample no longer carries stay accepted for existing files).
-unset STORAGE_CONF_VERSION EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
-  DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
-  SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
-  DEV_EXTERNAL DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS
+# The keys are ordinary names that the host may use itself, so its values are kept here and put back at the end.
+# __cd_host save: keep the host's values and empty the names. mark: note the policy values before env.private.zsh runs.
+#   restore: a value env.private.zsh changed stays, a host value returns (assigning, never unsetting, keeps its export
+#   attribute) and every other name is unset. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported.
+__cd_host() {
+  for __cd_k in EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
+    DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
+    SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
+    DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS; do
+    case "$1" in
+      save) eval "__cd_had_$__cd_k=\${$__cd_k+1}; __cd_own_$__cd_k=\${$__cd_k-}; $__cd_k=''" ;;
+      mark) eval "__cd_pol_$__cd_k=\${$__cd_k-}" ;;
+      restore)
+        eval "__cd_cur=\${$__cd_k-}; __cd_v=\$__cd_pol_$__cd_k; __cd_rest=\$__cd_had_$__cd_k"
+        if [ "$__cd_cur" != "$__cd_v" ]; then :
+        elif [ -n "$__cd_rest" ]; then eval "$__cd_k=\$__cd_own_$__cd_k"
+        else unset "$__cd_k"; fi
+        unset "__cd_had_$__cd_k" "__cd_own_$__cd_k" "__cd_pol_$__cd_k" ;;
+    esac
+  done
+}
+__cd_host save
+unset STORAGE_CONF_VERSION DEV_EXTERNAL
 EXTERNAL_VOLUME=External
 EXTERNAL_ROOT=/Volumes/External/dev
 EXTERNAL_CACHE=/Volumes/External/dev/cache
@@ -418,18 +437,18 @@ __cd_path_front "$DEVMACHINE/bin"
 export PATH
 
 # Optional host-specific settings are trusted shell code. Inspection mode must remain read-only and side-effect free.
+__cd_host mark
 # "|| :" keeps a last line such as "[ -d DIR ] && export X=DIR" from ending a shell that runs with set -e. Known limit:
 #   Bash 3.2 still ends such a shell when a plain command inside the file fails.
 if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then . "$DEVMACHINE/env.private.zsh" || :; fi
 
-unset -f __cd_ensure_dir __cd_route __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad __cd_plain __cd_wdir __cd_pickwork
+# The policy values end here; the names go back to the host.
+unset STORAGE_CONF_VERSION
+__cd_host restore
+unset -f __cd_host __cd_ensure_dir __cd_route __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad __cd_plain __cd_wdir __cd_pickwork
 unset __cd_conf_ok __cd_p __cd_id __cd_idbad __cd_h __cd_key __cd_pre __cd_tail __cd_mode __cd_root __cd_mp __cd_dm __cd_dp __cd_dc \
   __cd_stamp __cd_keep __cd_cur __cd_fix_tmp __cd_defined __cd_line __cd_k __cd_v __cd_expand __cd_rest __cd_result __cd_name __cd_repl __cd_cache __cd_work __cd_lab_parent \
   __cd_lay __cd_ln __cd_lr __cd_lc __cd_lv __cd_lw __cd_lb __cd_item __cd_newwork __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
-unset STORAGE_CONF_VERSION EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
-  DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
-  SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
-  DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS
 
 # Marker: this file ran to the end in this process (not fed to launchd).
 export DEV_ENV_LOADED=1
