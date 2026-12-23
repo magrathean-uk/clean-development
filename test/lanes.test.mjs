@@ -152,6 +152,19 @@ test("lanes with a missing, broken or partial runners file prints the bare comma
   assert.equal(j.lanes.find((l) => l.name === "test").command, `cd ${dir} && hr proj -- 'cargo test'`);
   assert.equal(j.lanes.find((l) => l.name === "win").runner, false);
   assert.equal(j.lanes.find((l) => l.name === "ui").runner, false);
+  assert.equal(j.runnersNote, "windows must be a list of prefixes; 2 unusable runner prefix(es) ignored");
+  const top = "runners file must hold an object of hosts";
+  for (const [value, note, runner] of [
+    [["hr {project} --"], top, false], ["null", top, false], ['"hr"', top, false],
+    [{ linux: "hr {project} --" }, "linux must be a list of prefixes", false],
+    [{ linux: ["hr {project} --"], "bs\nd\u001b": ["x"] }, "unknown host bsd ignored", true],
+    [{ linux: ["hr {project} --"], windows: [] }, null, true]
+  ]) {
+    runners(s, value);
+    const got = JSON.parse(lanesCli(s, ["--project", dir, "--json"]).stdout);
+    assert.equal(got.runnersNote, note, JSON.stringify(value));
+    assert.equal(got.lanes.find((l) => l.name === "test").runner, runner, JSON.stringify(value));
+  }
 });
 
 test("lanes --json shape", () => {
@@ -303,8 +316,11 @@ test("schema and runtime agree on cmd and reason at the boundaries", () => {
     const p = item.properties[prop];
     return typeof v === "string" && [...v].length >= (p.minLength ?? 0) && [...v].length <= p.maxLength && (!p.pattern || new RegExp(p.pattern).test(v));
   };
-  const cmds = ["x", " ", "   ", "\t", "a b", " a ", "\u00a0", "\u2028", "a\nb", "a\u0000b", "a\u007fb", "", "😀".repeat(500), "😀".repeat(501), "x".repeat(500), "x".repeat(501), "é".repeat(500)];
+  const cmds = ["x", " ", "   ", "\t", "a b", " a ", "\u00a0", "\u2028", "a\nb", "a\u0000b", "a\u007fb", "", "😀".repeat(500), "😀".repeat(501), "x".repeat(500), "x".repeat(501), "é".repeat(500),
+    "-x", " -x", "--help", "a -x"];
   for (const cmd of cmds) assert.equal(accepts("cmd", cmd), validateLanes({ a: { host: "linux", cmd } }).length === 0, JSON.stringify(cmd).slice(0, 30));
+  for (const cmd of ["-x", " -x", "--help"]) assert.deepEqual(validateLanes({ a: { host: "linux", cmd } }), ["lanes.a: cmd must not start with a hyphen"]);
+  assert.deepEqual(validateLanes({ a: { host: "linux", cmd: "a -x" } }), []);
   for (const reason of ["", "r", "😀".repeat(300), "😀".repeat(301), "r".repeat(300), "r".repeat(301), "a\nb"]) {
     assert.equal(accepts("reason", reason), validateLanes({ a: { host: "linux", cmd: "x", reason } }).length === 0, JSON.stringify(reason).slice(0, 30));
   }
