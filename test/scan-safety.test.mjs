@@ -1,5 +1,4 @@
-// 1.1.2: cleanup must be safe to run on a busy machine (kernel lock, signal relay, project scope, budgets).
-// Each "finding N" test reproduces a finding of the 1.1.2 review (cd-scan-safety-review) and failed before its fix.
+// Cleanup must be safe to run on a busy machine: kernel lock, signal relay, project scope, budgets.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -151,7 +150,7 @@ test("quiet chat output with unknown owner survives preview and apply in either 
 
 // Lock (findings 1 and 2)
 
-test("finding 1: the lock is a kernel lock: an outside holder makes every heavy command exit 75 busy, its death frees it, file content is irrelevant", darwin, async () => {
+test("the lock is a kernel lock: an outside holder makes every heavy command exit 75 busy, its death frees it, file content is irrelevant", darwin, async () => {
   const s = futureCli(setup());
   finishedJob(s);
   // An empty lock file held by lockf: the pid-file lock read this as half-written and reclaimed it.
@@ -175,7 +174,7 @@ test("finding 1: the lock is a kernel lock: an outside holder makes every heavy 
   assert.equal(fs.existsSync(path.join(runtime, "lib", "lock.mjs")), false, "the pid-file lock module is gone");
 });
 
-test("finding 1: concurrent runs: exactly one gets the lock, the rest exit 75 at once", darwin, async () => {
+test("concurrent runs: exactly one gets the lock, the rest exit 75 at once", darwin, async () => {
   const s = futureCli(setup());
   finishedJob(s);
   const env = { ...s.env, TEST_SLOW_MS: "1500" };
@@ -187,7 +186,7 @@ test("finding 1: concurrent runs: exactly one gets the lock, the rest exit 75 at
   assert.match(ok[0].stdout, /^list: [0-9a-f]{12}$/m);
 });
 
-test("decision 2: without lockf the heavy commands refuse with 2 and never run unlocked; without taskpolicy they run under the lock alone", darwin, async () => {
+test("without lockf the heavy commands refuse with 2 and never run unlocked; without taskpolicy they run under the lock alone", darwin, async () => {
   const s = futureCli(setup());
   finishedJob(s);
   for (const args of [["cleanup"], ["report"]]) {
@@ -235,7 +234,7 @@ test("cleanup and report re-exec once under taskpolicy -b; exit codes and output
   assert.doesNotMatch(run.stdout, /list:/);
 });
 
-test("finding 2: the parent relays SIGINT, SIGTERM and SIGHUP to the child, exits 128+signo and never re-runs", darwin, async () => {
+test("the parent relays SIGINT, SIGTERM and SIGHUP to the child, exits 128+signo and never re-runs", darwin, async () => {
   for (const [signal, number] of [["SIGTERM", 15], ["SIGINT", 2], ["SIGHUP", 1]]) {
     const s = futureCli(setup());
     finishedJob(s);
@@ -257,7 +256,7 @@ test("finding 2: the parent relays SIGINT, SIGTERM and SIGHUP to the child, exit
   }
 });
 
-test("finding 2: a child killed by a signal makes the parent exit 128+signo; nothing runs again", darwin, async () => {
+test("a child killed by a signal makes the parent exit 128+signo; nothing runs again", darwin, async () => {
   const s = futureCli(setup());
   finishedJob(s);
   const marker = path.join(s.root, "started");
@@ -273,7 +272,7 @@ test("finding 2: a child killed by a signal makes the parent exit 128+signo; not
   assert.equal(cli(s, ["cleanup"]).status, 0, "the lock died with the child");
 });
 
-test("finding 12: a signal that reaches the parent right after it spawns taskpolicy is delivered; the operation does not complete", darwin, async () => {
+test("a signal that reaches the parent right after it spawns taskpolicy is delivered; the operation does not complete", darwin, async () => {
   const s = futureCli(setup());
   finishedJob(s);
   // Parent only: signal itself right after spawn returns, then hold the event loop for 300 ms, so the signal lands
@@ -296,7 +295,7 @@ if (!process.env.CLEAN_DEV_BACKGROUND) {
 
 // Project scope (findings 3, 4, 10)
 
-test("finding 3: a worktree belongs to a project only by git common dir, not by folder name", () => {
+test("a worktree belongs to a project only by git common dir, not by folder name", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha"), b = repo(s, "beta");
   const alphaTree = worktree(s, a, "alpha", "one");
@@ -319,7 +318,7 @@ test("finding 3: a worktree belongs to a project only by git common dir, not by 
   assert.deepEqual(new Set(paths(other)), new Set([misfiled, betaTree, betaJob, betaBuild]));
 });
 
-test("finding 3: jobs/<name> is skipped when two repositories share the project's folder name", () => {
+test("jobs/<name> is skipped when two repositories share the project's folder name", () => {
   const s = setup(), now = future();
   fs.appendFileSync(s.config, 'DEV_REPO_DIRS="source admin"\n');
   const app = repo(s, "app"), adminApp = repo(s, "app", "admin");
@@ -336,7 +335,7 @@ test("finding 3: jobs/<name> is skipped when two repositories share the project'
   assert.deepEqual(paths(cleanup(s.env, { project: solo, now })), [soloJob]);
 });
 
-test("finding 4: in a scoped run every project's claims protect; only the selected project's claims are listed", () => {
+test("in a scoped run every project's claims protect; only the selected project's claims are listed", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha"), b = repo(s, "beta"), c = repo(s, "gamma");
   const shared = folder(path.join(s.ext, "builds", "shared"));
@@ -353,7 +352,7 @@ test("finding 4: in a scoped run every project's claims protect; only the select
   assert.deepEqual(paths(cleanup(s.env, { project: a, now })), [own]);
 });
 
-test("finding 4: a claim made after the preview stops the apply (rescan), and nothing moves", () => {
+test("a claim made after the preview stops the apply (rescan), and nothing moves", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
@@ -379,7 +378,7 @@ function symlinkedApp(s) {
   return { real, linked: path.join(s.home, "dev", "source", "app"), adminApp };
 }
 
-test("finding 3: a symlinked checkout in a repository folder makes jobs/<name> ambiguous", () => {
+test("a symlinked checkout in a repository folder makes jobs/<name> ambiguous", () => {
   const s = setup(), now = future();
   const { real, adminApp } = symlinkedApp(s);
   const job = folder(path.join(s.work, "jobs", "app", "done")); mk(path.join(job, ".done"));
@@ -390,7 +389,7 @@ test("finding 3: a symlinked checkout in a repository folder makes jobs/<name> a
   }
 });
 
-test("finding 3: the same checkout reached through two links is one repository, not an ambiguity", () => {
+test("the same checkout reached through two links is one repository, not an ambiguity", () => {
   const s = setup(), now = future();
   fs.appendFileSync(s.config, 'DEV_REPO_DIRS="source admin"\n');
   const real = repo(s, "app", "elsewhere-src");
@@ -399,7 +398,7 @@ test("finding 3: the same checkout reached through two links is one repository, 
   assert.deepEqual(paths(cleanup(s.env, { project: real, now })), [job]);
 });
 
-test("finding 4: a symlinked checkout's claims protect in a scoped run, even with enabled:false", () => {
+test("a symlinked checkout's claims protect in a scoped run, even with enabled:false", () => {
   const s = setup(), now = future();
   const { real, adminApp } = symlinkedApp(s);
   const shared = folder(path.join(s.ext, "builds", "shared"));
@@ -413,7 +412,7 @@ test("finding 4: a symlinked checkout's claims protect in a scoped run, even wit
   assert.ok(fs.existsSync(shared), "the shared build was moved");
 });
 
-test("finding 10: a FIFO at another worktree's .git is never read, with a zero or a normal budget", async () => {
+test("a FIFO at another worktree's .git is never read, with a zero or a normal budget", async () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha"), b = repo(s, "beta");
   const alphaTree = worktree(s, a, "alpha", "one");
@@ -453,7 +452,7 @@ test("--project runs git only in its own worktrees", () => {
 
 // Apply rescans (findings 4, 5, 6, 7, 11)
 
-test("finding 5: a worktree whose HEAD advanced after the preview is not moved", () => {
+test("a worktree whose HEAD advanced after the preview is not moved", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha");
   const tree = worktree(s, a, "alpha", "one");
@@ -466,7 +465,7 @@ test("finding 5: a worktree whose HEAD advanced after the preview is not moved",
   assert.match(git(s, a, "worktree", "list"), /alpha-one/);
 });
 
-test("finding 6: a name ignored after the preview, or a policy made invalid, stops the apply", () => {
+test("a name ignored after the preview, or a policy made invalid, stops the apply", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
@@ -485,7 +484,7 @@ test("finding 6: a name ignored after the preview, or a policy made invalid, sto
   assert.equal(applyCleanup(s.env, { id: list.id, project: a, now }).status, 0);
 });
 
-test("finding 7: there are no saved lists: a preview writes none and a crafted one is not honoured", () => {
+test("there are no saved lists: a preview writes none and a crafted one is not honoured", () => {
   const s = setup(), now = future();
   finishedJob(s);
   // Inside a cache root, but no project declares it, so it is no candidate.
@@ -501,7 +500,7 @@ test("finding 7: there are no saved lists: a preview writes none and a crafted o
   assert.ok(fs.existsSync(fresh));
 });
 
-test("finding 11: a list id from a 1.1.1 preview still applies after upgrade (same id, rescan)", () => {
+test("a list id from a 1.1.1 preview still applies after upgrade (same id, rescan)", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
@@ -518,7 +517,7 @@ test("finding 11: a list id from a 1.1.1 preview still applies after upgrade (sa
   assert.doesNotMatch(contract, /cleanup-lists|saved list/);
 });
 
-test("finding 11: a scoped 1.1.1 preview is refused after the upgrade, and the docs say to re-run it", () => {
+test("a scoped 1.1.1 preview is refused after the upgrade, and the docs say to re-run it", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha");
   const own = folder(path.join(s.ext, "builds", "alpha-only"));
@@ -547,7 +546,7 @@ test("an incomplete rescan refuses the apply", () => {
 
 // Budgets (findings 8, 9)
 
-test("finding 8: a run that passes its deadline inside the last candidate is incomplete, with no id", () => {
+test("a run that passes its deadline inside the last candidate is incomplete, with no id", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
@@ -569,7 +568,7 @@ test("finding 8: a run that passes its deadline inside the last candidate is inc
   assert.doesNotMatch(text, /^(?:list: |\d+\. )|--apply/m);
 });
 
-test("finding 9: a candidate containing a path skipped for an error or budget in the same run is never listed", () => {
+test("a candidate containing a path skipped for an error or budget in the same run is never listed", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha");
   const parent = folder(path.join(s.ext, "builds", "parent"));
@@ -628,7 +627,7 @@ test("the run deadline gives `incomplete` and no list id", () => {
   assert.match(cli(s, ["cleanup"]).stdout, /^list: [0-9a-f]{12}$/m);
 });
 
-test("finding 8: the deadline is checked after sorting, filtering and hashing, just before the id is returned", () => {
+test("the deadline is checked after sorting, filtering and hashing, just before the id is returned", () => {
   const s = setup(), now = future(), project = repo(s, "alpha");
   const targets = [0, 1, 2].map((i) => folder(path.join(s.ext, "builds", `item${i}`)));
   declare(project, { buildDirs: [...targets] });

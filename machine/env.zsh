@@ -441,7 +441,7 @@ else
   unset CLEAN_DEV_SCRATCH
   __cd_route CLEAN_DEV_BUILDS "$__cd_root/builds/shell"
   # Terminal shells keep the macOS per-user TMPDIR. Repair an inherited TMPDIR that is missing, on removable media or
-  # an agent scratch path (the GUI domain used to carry an external-volume cache path).
+  # an agent scratch path.
   case "${TMPDIR:-}" in
     '') __cd_fix_tmp=1 ;;
     /Volumes/*|"$DEV/cache"|"$DEV/cache/"*|"$INTERNAL_ROOT/scratch"|"$INTERNAL_ROOT/scratch/"*|"$EXTERNAL_CACHE/scratch"|"$EXTERNAL_CACHE/scratch/"*) __cd_fix_tmp=1 ;;

@@ -2,8 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { lstatOrNull, readSmallFile, safeDirectory, sleepMs, strictlyBelow } from "./fsutil.mjs";
-import { homeDir, loadConf } from "./conf.mjs";
+import { inside, lstatOrNull, readSmallFile, safeDirectory, sleepMs, strictlyBelow } from "./fsutil.mjs";
+import { homeDir, ignoreMatcher, loadConf } from "./conf.mjs";
 
 // Both lie directly in EXTERNAL_CACHE. The first holds the policy's EXTERNAL_VOLUME_ID in its first line; env.zsh opens the
 // second for writing, and this file only opens one that is there.
@@ -127,14 +127,16 @@ export function workRoot(conf, mode, env = process.env) {
 }
 
 // Every existing folder that is the work root or may have been one under another setting, mode or release, the current one
-// first, so that worktrees and jobs in an earlier one are still found.
+// first, so that worktrees and jobs in an earlier one are still found. An earlier one behind an ignored name is not read.
 export function workRoots(conf, mode, env = process.env) {
   const home = homeDir(env), external = externalAnchor(conf, mode), current = workRoot(conf, mode, env);
   const lab = path.dirname(conf.labRoot);
   const onDrive = !external ? [] : [path.join(conf.devExternal, "work"), ...(strictlyBelow(external, lab) ? [lab] : []), conf.externalRoot]
     .filter((p) => usableDirectory(external, p));
   const atHome = ["work", "machine"].map((name) => path.join(home, "dev", name)).filter((p) => usableDirectory(home, p));
-  return [...new Set([...(current && lstatOrNull(current) ? [current] : []), ...onDrive, ...atHome])];
+  const ignored = ignoreMatcher(conf), bases = [path.join(home, "dev"), conf.devExternal];
+  const earlier = [...onDrive, ...atHome].filter((p) => !bases.some((base) => inside(base, p) && path.relative(base, p).split(path.sep).some((name) => ignored(name))));
+  return [...new Set([...(current && lstatOrNull(current) ? [current] : []), ...earlier])];
 }
 
 // The policy and what it selects right now, without a write.

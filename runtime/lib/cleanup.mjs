@@ -65,8 +65,9 @@ export function protection(item, { keep, ignored, kind, budget = {} }) {
   }
   const { marked, ignored: name, worktree, recent, ...fingerprint } = found;
   if (marked) return { kept: `contains ${KEEP_MARKER}` };
-  // The pattern, never the name: an ignored name is not reported.
-  if (name !== null) return { skipped: `contains a name that the ignore pattern ${ignored(name)} matches` };
+  // An ignored name is not reported, and a pattern without * is the name itself.
+  const pattern = name === null ? null : ignored(name);
+  if (pattern) return { skipped: pattern.includes("*") ? `contains a name that the ignore pattern ${pattern} matches` : "contains an ignored name" };
   if (worktree) return { skipped: worktree === item ? "is a linked Git worktree" : `contains the linked Git worktree ${path.relative(item, worktree)}` };
   if (recent) return { skipped: RECENT };
   return { fingerprint: { ...fingerprint, newest: Math.max(fingerprint.newest, activity) } };
@@ -151,23 +152,17 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
     }
     return false;
   }
-  // Each candidate gets a share of the time that is left, so that a few slow folders cannot use up the run. Those whose
-  // share was too short are tried once more when the others left them a longer one.
+  // A short first look settles every ordinary folder, so that a few slow ones cannot keep the rest off the list; what it
+  // gives up on costs a tenth of the run at most. The slow ones then get the full limit for one folder, one after the
+  // other, until only a last tenth is left for the steps that follow.
   function measureAll(candidates) {
-    // A tenth stays in hand for the steps after the last folder.
-    const shareOf = (count) => Math.min(candidateBudgetMs(env), 0.9 * (deadline - performance.now()) / count);
-    const short = [];
-    for (const [index, item] of candidates.entries()) {
+    const first = Math.min(candidateBudgetMs(env), 0.1 * (deadline - performance.now()) / candidates.length);
+    const slow = candidates.filter((candidate) => { tick(); return measure(candidate, first); });
+    for (const candidate of slow) {
       tick();
-      const share = shareOf(candidates.length - index);
-      if (measure(item, share)) short.push({ item, share });
-    }
-    for (const [index, { item, share: first }] of short.entries()) {
-      tick();
-      const share = shareOf(short.length - index);
-      if (share > first && !measure(item, share)) continue;
-      leaveOut(item.path, `not measured within its share of the run, ${seconds(Math.max(first, share))}; select one project with --project or raise ` +
-        "CLEAN_DEV_CLEANUP_BUDGET_S");
+      const share = Math.min(candidateBudgetMs(env), deadline - 0.1 * budgetMs - performance.now());
+      if (share > first && !measure(candidate, share)) continue;
+      leaveOut(candidate.path, "not measured in the time that was left; select one project with --project or raise CLEAN_DEV_CLEANUP_BUDGET_S");
     }
   }
 

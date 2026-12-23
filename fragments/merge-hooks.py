@@ -191,9 +191,10 @@ def check_positional_state(config, target, moved):
 
 def rendered(doc, present):
     """The bytes of DOC in the style of the PRESENT text: its byte order mark, indentation and line ends. Characters are
-    written as they are; only a lone surrogate, which UTF-8 cannot hold, becomes an escape."""
+    written as they are; only a lone surrogate, which UTF-8 cannot hold, becomes an escape. A number too large for Python
+    raises ValueError, because it would come back as the bare word Infinity."""
     indent = re.match(r'\s*\{\s*\n([ \t]+)"', present.removeprefix(BOM))
-    text = json.dumps(doc, indent=indent[1] if indent else 2, ensure_ascii=False) + "\n"
+    text = json.dumps(doc, indent=indent[1] if indent else 2, ensure_ascii=False, allow_nan=False) + "\n"
     if "\r\n" in present:
         text = text.replace("\n", "\r\n")
     return ((BOM if present.startswith(BOM) else "") + text).encode("utf-8", "backslashreplace")

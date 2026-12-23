@@ -152,7 +152,7 @@ export function walk(item, { marker, ignored, worktrees, newerThan = Infinity, m
     count++;
     // Sample the clock during traversal; report also bounds directory enumeration.
     if (count > maxEntries) throw over("entries");
-    if ((count & 255) === 0 && performance.now() > deadline) throw over("time");
+    if ((count & 15) === 0 && performance.now() > deadline) throw over("time");
     newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs);
     if (newest > newerThan) { recent = true; return; }
     if (stat.nlink > 1 && !stat.isDirectory()) {

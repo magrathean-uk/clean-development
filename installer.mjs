@@ -334,16 +334,20 @@ function replaceUnchanged(p, data, mode, id, before) {
 
 const MANAGED_HOOK = /Application Support\/clean-development|\/runtime\/clean-development\/|\/clean-development\/runtime\//;
 const hookCommand = (harness) => `"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" session-start ${harness}`;
+// Whether JSON.parse and JSON.stringify keep the value of every number in the text.
+const plainNumbers = (text) => (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [])
+  .every((token) => Number.isFinite(Number(token)) && token.replace(/[eE].*/, "").replace(/\D/g, "").replace(/^0+/, "").length <= 15);
 // `now` without the entry that the install added to the `before` settings, or null when that is not clear: a file that is
-// not valid, an entry that the user has customised, or an older managed entry that would have to come back.
-function withoutHook(now, before, harness) {
+// not valid or would not survive being written again, an entry that the user has customised, or an older managed entry
+// that would have to come back. fixedPositions: something else keeps the positions of the hooks, so none may move up.
+function withoutHook(now, before, harness, fixedPositions) {
   const text = now.toString("utf8"), bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
   const managed = (hooks) => MANAGED_HOOK.test(JSON.stringify(hooks ?? null));
   if (!Buffer.from(text).equals(now)) return null; // not UTF-8, so writing it again would change it
   let doc, old;
   try { doc = JSON.parse(text.slice(bom.length)); old = before ? JSON.parse(before.toString("utf8").replace(/^\uFEFF/, "")) : {}; } catch { return null; }
-  if (!isObject(doc) || !isObject(old) || managed(old.hooks)) return null;
+  if (!isObject(doc) || !isObject(old) || managed(old.hooks) || !plainNumbers(text)) return null;
   if (!managed(doc.hooks)) return now;
   const groups = doc.hooks.SessionStart;
   if (!Array.isArray(groups)) return null;
@@ -352,6 +356,9 @@ function withoutHook(now, before, harness) {
     const handlers = group.hooks.filter((handler) => handler?.command !== hookCommand(harness));
     return handlers.length === group.hooks.length ? [group] : handlers.length ? [{ ...group, hooks: handlers }] : [];
   });
+  const others = (list) => list.flatMap((group, g) => (Array.isArray(group?.hooks) ? group.hooks : [])
+    .flatMap((handler, h) => (handler?.command === hookCommand(harness) ? [] : [`${g}:${h}`]))).join();
+  if (fixedPositions && others(groups) !== others(kept)) return null;
   if (kept.length || Object.hasOwn(old.hooks ?? {}, "SessionStart")) doc.hooks.SessionStart = kept; else delete doc.hooks.SessionStart;
   if (!Object.keys(doc.hooks).length && !Object.hasOwn(old, "hooks")) delete doc.hooks;
   if (managed(doc.hooks)) return null;
@@ -400,7 +407,9 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
       }
       const usable = bytes !== null || entry.beforeHash === null;
       if (edited) {
-        const rest = harness && now && usable ? withoutHook(now, bytes, harness) : null;
+        // Codex keeps trust and switches in config.toml by position: a hook that moved up would get those of another one.
+        const fixedPositions = harness === "codex" && !!lstatOrNull(path.join(path.dirname(file), "config.toml"));
+        const rest = harness && now && usable ? withoutHook(now, bytes, harness, fixedPositions) : null;
         if (!rest) { conflict(file, changed); continue; }
         if (rest === now) continue;
         replaceUnchanged(file, rest, mode, journal.id, { hash: digest, mode });
@@ -408,7 +417,9 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
       } else if (!usable) conflict(file, `the backup of ${file} is missing or damaged: ${backup}`);
       else if (bytes) replaceUnchanged(file, bytes, entry.beforeMode, journal.id, { hash: digest, mode });
       else {
-        const callers = file === owned.shim ? [...conflicts, ...accepted].filter((p) => hooks.has(p) && namesShim(p)) : [];
+        // Also the settings of a harness that lives elsewhere: an install tells the user how to merge the hook there.
+        const elsewhere = harnesses(env).filter((target) => target.folder).map((target) => path.resolve(target.folder, path.basename(target.path)));
+        const callers = file === owned.shim ? [...new Set([...[...conflicts, ...accepted].filter((p) => hooks.has(p)), ...elsewhere])].filter(namesShim) : [];
         if (callers.length) { preserved.push(file); notes.push(`${file} stays, because ${callers.join(" and ")} still calls it`); continue; }
         fs.unlinkSync(file);
         // Only a folder that the install made and that is empty again.

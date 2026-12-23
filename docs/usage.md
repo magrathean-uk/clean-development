@@ -176,7 +176,7 @@ Release 0.7.0 stopped using the session records in `~/dev/machine/state/clean-de
 
 Release folders, receipts and caches stay. What happens to a file that you edited after the install:
 
-- In a hook settings file only the entry of this tool is removed. Everything else stays.
+- In a hook settings file only the entry of this tool is removed. When that could change another value, or the position of a Codex hook while `config.toml` exists, the file is a conflict instead. Codex stores approvals by position.
 - An edited `storage.conf` stays. The previous release may not know all its keys; a note then names them. Correct or remove those lines, because until then that release uses the internal disk only and cleans up nothing.
 - Any other edited file is a conflict: it stays as it is, the status is `recovery-required` and the exit code 1. Look at the files that the message names. Then run the command it gives with `--accept-current` to keep them, or without it to try again.
 

@@ -133,6 +133,14 @@ test("hook merge keeps the characters, indentation, line ends and byte order mar
   assert.match(text, /session-start claude/);
 });
 
+test("hook merge leaves a file alone that it could not write back as valid JSON", () => {
+  const s = sim({ mounted: false }), target = mk(path.join(s.home, ".claude/settings.json"), '{"limit": 1e400}\n');
+  const result = mergeHooks(s, "claude", target);
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stderr.includes(target), result.stderr);
+  assert.equal(fs.readFileSync(target, "utf8"), '{"limit": 1e400}\n');
+});
+
 test("hook merge names the file and the place that it cannot read", () => {
   const s = sim({ mounted: false }), target = path.join(s.home, ".claude/settings.json");
   for (const [text, reason] of [

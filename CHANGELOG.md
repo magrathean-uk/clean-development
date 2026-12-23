@@ -29,7 +29,7 @@ Cleanup:
 
 - Searches the current and all earlier work folders and finds a project's jobs under every name that its checkouts have. It names the reason for everything that it leaves out, such as an invalid project file or an ignore pattern.
 - Never offers folders that several projects share, folders of agent sessions, a declared folder reached through a link stored in Git or one that holds Git data, or a folder with a linked worktree in it. A commit or a staged file counts as a recent change of a worktree, and its line names files that Git ignores.
-- Shows the space on the drive, the total and the command to apply. Each folder gets a share of the time that is left (`CLEAN_DEV_CLEANUP_ITEM_BUDGET_S` limits one folder), so a slow one no longer ends the run, and an unfinished run shows what it measured.
+- Shows the space on the drive, the total and the command to apply. Slow folders come last and get at most `CLEAN_DEV_CLEANUP_ITEM_BUDGET_S` each, so they no longer end the run, and an unfinished run shows what it measured.
 - Apply writes a manifest that explains itself, with one line before and one after each move, and prints its path before the first move. All checks of an item come before its line.
 - Apply leaves an empty folder in the place of a declared one, so that the project's link keeps working. It checks who owns the Trash folder, and reports a Trash that cannot be used once.
 - The busy message names the running process. After a signal the command ends even when a drive has stopped answering.
@@ -51,8 +51,8 @@ Shell:
 
 Installer:
 
-- `notes` says what needs attention, such as local changes that are replaced, a harness in another folder, the approval in Codex or an outdated `env.zsh`. A dry run also works while a transaction is unfinished.
-- A rollback takes only the hook entry out of a settings file that you edited since, keeps an edited `storage.conf`, and names the keys that the older release refuses. A failed install says whether anything is left to do.
+- `notes` says what needs attention, such as local changes that are replaced, a harness in another folder, the approval in Codex or an outdated `env.zsh`. A dry run also works while a transaction is unfinished. For a version manager's Node.js the program itself is recorded, not the shim.
+- A rollback takes only the hook entry out of a settings file that you edited since, or leaves the file alone when that could change another hook or value. It keeps an edited `storage.conf`, and names the keys that the older release refuses. A failed install says whether anything is left to do.
 - The hook merge keeps the format of the settings file and leaves an entry with the current command as you changed it. It no longer refuses because of a disabled Codex hook that does not move. `merge-hooks.py --print` prints the merged file.
 - The installed files have fixed permissions. The installer takes write permission for other accounts away from its own folders.
 

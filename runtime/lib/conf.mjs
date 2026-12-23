@@ -233,3 +233,13 @@ export function loadConf(env = process.env, { text: suppliedText } = {}) {
   }
   return conf;
 }
+
+// One rule everywhere: a name in DEV_IGNORE or DEV_EXTERNAL_IGNORE is ignored at every level of both roots, the work
+// roots and the cache roots (layout check and clean-up alike). The usual macOS volume treats another letter case or
+// Unicode form as the same name, so both are matched, on every volume: ignoring too much is the safe mistake here. `*`
+// also matches line breaks. Returns the first pattern that matches, or null.
+export function ignoreMatcher(conf) {
+  const patterns = [...conf.devIgnore, ...conf.devExternalIgnore].map((pattern) => [pattern,
+    new RegExp(`^${pattern.normalize("NFC").split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "isu")]);
+  return (name) => { const composed = name.normalize("NFC"); return patterns.find(([, re]) => re.test(composed))?.[0] ?? null; };
+}

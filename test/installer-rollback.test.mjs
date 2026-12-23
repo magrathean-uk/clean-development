@@ -240,6 +240,47 @@ nodeTest("a preview says which local changes it replaces and when env.zsh stays 
   assert.ok(notes({ config: true }).some((note) => note.startsWith(`replaces local changes: ${envFile};`)));
 });
 
+test("a rollback never gives a user's own hook the Codex state of another one, and never changes other values", () => {
+  const own = { hooks: [{ type: "command", command: "my-own-hook" }] }, read = (file) => fs.readFileSync(file, "utf8");
+  const edited = (relative, change, before = "{}\n") => {
+    const s = sim({ mounted: false }), file = mk(path.join(s.home, relative), before), id = receiptId(installPackage(plugin, s.env));
+    fs.writeFileSync(file, change(read(file)));
+    return { s, file, id, text: read(file) };
+  };
+  const addHook = (text) => { const doc = JSON.parse(text); doc.hooks.SessionStart.push(own); return JSON.stringify(doc, null, 2); };
+  // With a config.toml the positions may carry trust and switches, so the file stays and the shim with it.
+  const codex = edited(".codex/hooks.json", addHook);
+  mk(path.join(codex.s.home, ".codex/config.toml"), "# positions matter\n");
+  let run = rollback(codex.s, codex.id);
+  assert.equal(run.status, 1, run.stdout);
+  assert.equal(JSON.parse(run.stdout).status, "recovery-required");
+  assert.equal(read(codex.file), codex.text);
+  assert.ok(fs.existsSync(hookShimPath(codex.s.env)));
+  // Claude Code has no such state, so only the managed hook goes.
+  const claude = edited(".claude/settings.json", addHook);
+  run = rollback(claude.s, claude.id);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(read(claude.file)).hooks.SessionStart, [own]);
+  // A number that JavaScript cannot hold exactly would come back changed.
+  const number = edited(".claude/settings.json", (text) => text.replace("{", '{\n  "theme": "dark",'), '{"id": 12345678901234567890}\n');
+  run = rollback(number.s, number.id);
+  assert.equal(run.status, 1, run.stdout);
+  assert.equal(read(number.file), number.text);
+});
+
+test("the shim stays while the settings in CLAUDE_CONFIG_DIR still call it", () => {
+  const s = sim({ mounted: false }), folder = path.join(s.home, ".claude-work"), settings = path.join(folder, "settings.json");
+  mk(path.join(s.home, ".claude/settings.json"), "{}\n");
+  s.env = { ...s.env, CLAUDE_CONFIG_DIR: folder };
+  const id = receiptId(installPackage(plugin, s.env));
+  mk(settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: '"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" session-start claude' }] }] } }));
+  const run = rollback(s, id), result = JSON.parse(run.stdout);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(result.preserved, [hookShimPath(s.env)]);
+  assert.ok(result.notes.some((note) => note.includes(settings)), result.notes.join("\n"));
+  assert.equal(spawnSync("/bin/sh", [hookShimPath(s.env), "session-start", "claude"], { env: s.env }).status, 0);
+});
+
 nodeTest("the preflight refuses a release whose modules do not fit together", () => {
   const s = sim({ mounted: false }), src = path.join(s.root, "package");
   for (const name of ["runtime", "machine", "fragments", "installer.mjs", "install-lock.mjs"]) fs.cpSync(path.join(plugin, name), path.join(src, name), { recursive: true });

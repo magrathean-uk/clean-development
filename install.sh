@@ -19,8 +19,10 @@ else
   if [ -z "$node" ] && [ -n "$path_node" ]; then
     if node_ok "$path_node"; then
       # A version manager puts a shim on PATH that chooses a version by the current folder. The installed command must not
-      # depend on that, so the program behind it is recorded. The paths above stay as they are: they survive an upgrade.
-      node=$("$path_node" -p process.execPath 2>/dev/null) && [ -x "$node" ] || node=$path_node
+      # depend on that, so the program behind it is recorded. A path that is Node itself, or a link to it such as
+      # Homebrew's, stays as it is: it survives an upgrade.
+      node=$("$path_node" -p 'const real = require("fs").realpathSync, [, path] = process.argv; real(path) === real(process.execPath) ? path : process.execPath' "$path_node" 2>/dev/null) \
+        && [ -x "$node" ] || node=$path_node
     else
       # What it says shows a version that a version manager has pinned for this folder.
       { echo "install.sh: cannot use $path_node from PATH; its answer to --version:"; "$path_node" --version 2>&1 | head -n 3; } >&2

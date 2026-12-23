@@ -265,25 +265,21 @@ function withSlowFolders(t, ms, fn) {
   try { return fn(); } finally { t.mock.restoreAll(); }
 }
 
-test("slow folders use only a share of the run, and each limit names the variable that raises it", (t) => {
-  const s = setup(), now = future(), builds = path.join(s.ext, "builds"), [one, two] = ["slow-1", "slow-2"].map((name) => path.join(builds, name));
-  for (const dir of [one, two]) for (let i = 0; i < 600; i++) mk(path.join(dir, `f${i}`), "");
-  const small = folder(path.join(builds, "small"));
-  const project = declare(s, "app", [one, two, small]);
-  // 600 entries at 15 ms need 9 s; three equal shares of 20 s are 6 s each.
-  const both = withSlowFolders(t, 15, () => cleanup(s.env, { project, now, budgetMs: 20000 }));
-  assert.deepEqual(paths(both), [small]);
-  assert.match(both.id, /^[0-9a-f]{12}$/);
-  for (const dir of [one, two]) assert.ok(both.skipped.some((line) => line.startsWith(`skipped: ${dir} (not measured within its share of the run, `) &&
-    /--project .*CLEAN_DEV_CLEANUP_BUDGET_S/.test(line)), both.skipped.join("\n"));
-  // One slow folder gets what the others leave over: first a quarter, 4.5 s, and then the rest.
-  fs.rmSync(project, { recursive: true });
-  const others = ["small-2", "small-3"].map((name) => folder(path.join(builds, name)));
-  declare(s, "app", [one, small, ...others]);
-  assert.deepEqual(paths(withSlowFolders(t, 15, () => cleanup(s.env, { project, now, budgetMs: 20000 }))), [one, small, ...others]);
-  const env = { ...s.env, CLEAN_DEV_CLEANUP_ITEM_BUDGET_S: "2" };
-  has(withSlowFolders(t, 15, () => cleanup(env, { project, now })), `skipped: ${one} (not measured within 2 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
-  assert.equal(candidateBudgetMs(env), 2000);
+test("slow folders neither empty the list nor lose work that fits the run, and each limit names the variable that raises it", (t) => {
+  const s = setup(), now = future(), builds = path.join(s.ext, "builds"), slow = ["slow-1", "slow-2", "slow-3"].map((name) => path.join(builds, name));
+  for (const dir of slow) for (let i = 0; i < 600; i++) mk(path.join(dir, `f${i}`), "");
+  const small = ["small-1", "small-2"].map((name) => folder(path.join(builds, name)));
+  const project = declare(s, "app", [...slow, ...small]), run = (env, budgetMs) => withSlowFolders(t, 15, () => cleanup(env, { project, now, budgetMs }));
+  // 600 entries at 15 ms take 9 s. All three fit a run of 40 s, whatever the first short look costs.
+  assert.deepEqual(paths(run(s.env, 40000)), [...slow, ...small]);
+  // In 20 s there is time for one. The rest is named, and the small ones are never the price.
+  const short = run(s.env, 20000);
+  assert.deepEqual(paths(short), [slow[0], ...small]);
+  assert.match(short.id, /^[0-9a-f]{12}$/);
+  for (const dir of slow.slice(1)) has(short, `skipped: ${dir} (not measured in the time that was left; select one project with --project or raise CLEAN_DEV_CLEANUP_BUDGET_S)`);
+  const env = { ...s.env, CLEAN_DEV_CLEANUP_ITEM_BUDGET_S: "4" };
+  has(run(env, 40000), `skipped: ${slow[0]} (not measured within 4 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
+  assert.equal(candidateBudgetMs(env), 4000);
   for (const value of [undefined, "", "0", "-1", "soon"]) assert.equal(candidateBudgetMs({ CLEAN_DEV_CLEANUP_ITEM_BUDGET_S: value }), 60000);
 });
 

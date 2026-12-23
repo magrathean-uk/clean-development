@@ -91,6 +91,9 @@ test("install.sh records the program behind a version manager's shim, and a fixe
   exe(path.join(s.bin, "node"), `exec ${shq(process.execPath)} "$@"`);
   let r = run(s, s.install, []);
   assert.equal(r.stdout, `${process.execPath}\n`, r.stderr);
+  // A stable link to Node itself, as Homebrew keeps one for a versioned formula, survives an upgrade and is recorded.
+  fs.rmSync(path.join(s.bin, "node")); fs.symlinkSync(process.execPath, path.join(s.bin, "node"));
+  assert.equal(run(s, s.install, []).stdout, `${path.join(s.bin, "node")}\n`);
   const own = path.join(s.root, "own-node"); fs.symlinkSync(process.execPath, own);
   assert.equal(run(s, s.install, [], { CLEAN_DEV_NODE: own }).stdout, `${own}\n`);
   const local = path.join(s.home, ".local/bin/node"); fs.mkdirSync(path.dirname(local), { recursive: true }); fs.symlinkSync(process.execPath, local);

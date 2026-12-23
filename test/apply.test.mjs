@@ -283,6 +283,21 @@ test("worktree move and restore preserves status, branch and an unavailable sibl
   }
 });
 
+test("a run for a project that is itself a worktree in the list moves every approved row", () => {
+  const s = setup(), now = future(), repo = path.join(s.home, "dev", "source", "repo");
+  mk(path.join(repo, "tracked"));
+  git(s, repo, "init", "-q", "-b", "main");
+  git(s, repo, "add", "tracked");
+  git(s, repo, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+  const trees = ["one", "two", "three"].map((name) => path.join(s.work, "worktrees", "repo", name)).sort();
+  for (const tree of trees) git(s, repo, "worktree", "add", "-q", "-b", path.basename(tree), tree);
+  const { id, items } = cleanup(s.env, { project: trees[0], now });
+  assert.deepEqual(items.map((item) => item.path), trees);
+  const result = apply(s, { id, project: trees[0], now, skip: "2" });
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(result.moved.map((item) => [item.path, path.basename(item.destination)]), [[trees[2], "3-two"], [trees[0], "1-one"]]);
+});
+
 test("worktree keep marker added after approval leaves no manifest entry", (t) => {
   const s = setup(), now = future(), repo = path.join(s.home, "dev", "source", "repo");
   fs.mkdirSync(repo, { recursive: true });

@@ -134,7 +134,9 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
     progress({ type: "moved", path: item.path, destination });
   }
 
-  for (const [index, item] of result.items.entries()) {
+  // The selected project can be a worktree in its own list. It goes last, because the rules for the others need it.
+  const scope = project ? realPath(project) : null, holdsScope = (item) => Number(scope !== null && inside(item.path, scope));
+  for (const [index, item] of [...result.items.entries()].sort(([, x], [, y]) => holdsScope(x) - holdsScope(y))) {
     if (excluded.has(index + 1)) continue;
     let group, offset, source, destination;
     try {

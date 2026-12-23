@@ -117,7 +117,7 @@ Everything that changed within the last 24 hours is left out. For a worktree, a 
 | All worktrees and jobs | A folder in `DEV_REPO_DIRS` is missing, a repository or worktree folder cannot be read, or the target of a repository link is missing. |
 | All declared folders | One of these folders, or the project file of another project, could not be read and might declare the same folder. |
 | Protected folders | In, above or below a folder with a file `.clean-development-keep`; in or above a `keep` folder of the layout. |
-| Ignored names | The folder contains a name that `DEV_IGNORE` or `DEV_EXTERNAL_IGNORE` matches. The line gives the pattern, never the name. |
+| Ignored names | The folder contains a name that `DEV_IGNORE` or `DEV_EXTERNAL_IGNORE` matches. The line gives a pattern with `*`, never a name. |
 | Folders in use | This shell's own scratch and build folders, and whatever holds the working directory. |
 | Shared folders | A cache root, its main folders, the folders that `env.zsh` shares between projects, and the folders of agent sessions, even when a project declares them. |
 | Unproven declarations | A declared folder reached through a link that the repository stores in Git, or one that is or holds Git data. |
@@ -127,7 +127,7 @@ Cache and scratch folders that no project declares are never offered. While the 
 
 ### Limits
 
-`CLEAN_DEV_CLEANUP_BUDGET_S` limits the whole scan, `CLEAN_DEV_CLEANUP_ITEM_BUDGET_S` and `CLEAN_DEV_CLEANUP_MAX_ENTRIES` one folder. Each folder gets a share of the time that is left. A folder over a limit is left out, and so is every folder that contains it.
+`CLEAN_DEV_CLEANUP_BUDGET_S` limits the whole scan, `CLEAN_DEV_CLEANUP_ITEM_BUDGET_S` and `CLEAN_DEV_CLEANUP_MAX_ENTRIES` one folder. Every folder first gets a short look, which settles the ordinary ones. The slow ones then get the full limit one after the other, until a tenth of the time is left. A folder over a limit, or without time left, is left out, and so is every folder that contains it.
 
 A scan that runs out of time exits 0 with `incomplete: true`, no `items` and `id` null. `measured` then holds the rows that were ready, for information only. Such a run can never be approved.
 
@@ -233,11 +233,11 @@ A file that was changed after the install is treated like this by a rollback or 
 
 | File | Treatment |
 | --- | --- |
-| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was customised, when an older entry of this tool was there before the install, or when the file is not valid JSON. |
+| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was customised, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number with more than 15 digits, or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
 | `storage.conf` | Stays as it is and is listed in `preserved`. |
 | Every other file | A conflict: it stays as it is. So does a file whose folder has become unsafe or whose backup is missing or damaged. |
 
-The other files are restored. While there are conflicts, the status is `recovery-required` and the exit code 1. The hook shim stays while a settings file in conflict still calls it. After a rollback a note names the keys of `storage.conf` that the older release refuses.
+The other files are restored. While there are conflicts, the status is `recovery-required` and the exit code 1. The hook shim stays while a settings file in conflict, or the one in `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, still calls it. After a rollback a note names the keys of `storage.conf` that the older release refuses.
 
 ## Exit codes
 

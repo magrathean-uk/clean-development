@@ -160,6 +160,17 @@ test("the size walk, top-level check and link resolution skip ignored names with
   assert.deepEqual(r.info, []);
 });
 
+test("an earlier work folder behind an ignored name is not searched", () => {
+  const s = layoutSim(), hiddenLab = path.join(s.vol, "dev", "private-lab");
+  fs.writeFileSync(s.config, fs.readFileSync(s.config, "utf8").replace(/^LAB_ROOT=.*$/m, `LAB_ROOT=${hiddenLab}/lab`));
+  const job = doneJob(hiddenLab, "proj", "finished"), later = { now: Date.now() + 40 * DAY };
+  const { works } = context(s.env), list = cleanup(s.env, later), check = checkLayout(s.env, later);
+  assert.ok(!works.includes(hiddenLab), works.join("\n"));
+  assert.deepEqual(list.items, []);
+  assert.doesNotMatch(JSON.stringify([list, check]), /private-lab/);
+  assert.ok(fs.existsSync(job));
+});
+
 test("an ignore pattern matches any letter case, both forms of an accent and line breaks", () => {
   const match = ignoreMatcher({ devIgnore: ["private*", "Caf\u00e9"], devExternalIgnore: ["Icon*", "a.b", "\u00c9t*"] });
   for (const [name, pattern] of [["private-x", "private*"], ["PRIVATE", "private*"], ["private\nnotes", "private*"], ["private\u2028x", "private*"],
