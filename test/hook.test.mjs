@@ -68,8 +68,8 @@ test("a storage call that never returns costs the context, not the session", () 
 test("a deleted working folder costs only the lanes part of the context", () => {
   const s = sim(), gone = path.join(s.root, "gone");
   fs.mkdirSync(gone);
-  const r = spawnSync("/bin/sh", ["-c", 'cd "$1" && rmdir "$1" && exec "$2" "$3" session-start codex', "sh", gone, process.execPath,
-    path.join(runtime, "bin/cd-hook.mjs")], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
+  const script = mk(path.join(s.root, "from-a-deleted-folder.sh"), 'cd "$1" && rmdir "$1" && exec "$2" "$3" session-start codex\n');
+  const r = spawnSync("/bin/sh", [script, gone, process.execPath, path.join(runtime, "bin/cd-hook.mjs")], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
   assert.ok(context(r).startsWith(`clean-development: mode=external; root=${s.ext}; free=`), r.stdout);
 });
 

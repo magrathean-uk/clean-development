@@ -133,12 +133,12 @@ test("a line without a runner runs the whole command in the project, or none of 
   for (const shell of ["/bin/bash", "/bin/zsh"]) {
     if (!fs.existsSync(shell)) { t.diagnostic(`${shell} is not installed`); continue; }
     const caller = fs.mkdtempSync(path.join(s.root, "caller-"));
-    const r = spawnSync(shell, ["-c", command], { cwd: caller, env: s.env, encoding: "utf8", timeout: 10000 });
+    const r = spawnSync(shell, ["-s"], { input: `${command}\n`, cwd: caller, env: s.env, encoding: "utf8", timeout: 10000 });
     assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, "done\n", shell);
     for (const f of ["first", "second"]) {
       assert.equal(fs.readFileSync(path.join(dir, f), "utf8"), `${dir}\n`, `${shell} ${f}`); fs.unlinkSync(path.join(dir, f));
     }
-    assert.notEqual(spawnSync(shell, ["-c", missing], { cwd: caller, env: s.env, encoding: "utf8", timeout: 10000 }).status, 0);
+    assert.notEqual(spawnSync(shell, ["-s"], { input: `${missing}\n`, cwd: caller, env: s.env, encoding: "utf8", timeout: 10000 }).status, 0);
     assert.deepEqual(fs.readdirSync(caller), [], shell);
   }
 });

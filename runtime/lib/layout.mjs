@@ -109,7 +109,8 @@ const realOrSelf = (p) => { try { return realPath(p); } catch { return p; } };
 
 // Plain text in Markdown: without the backslash a viewer drops <project> as a tag and decodes &lt; as an entity.
 const plain = (text) => String(text).replace(/[\\<]|&(?=#?[A-Za-z0-9]+;)/g, "\\$&");
-const cell = (text) => plain(text).replace(/\|/g, "\\|");
+// The same in a table, where a bar ends the cell.
+const cell = (text) => String(text).replace(/[\\<|]|&(?=#?[A-Za-z0-9]+;)/g, "\\$&");
 
 function readmeBody(conf, home, rootName) {
   const { roots } = layoutRoots(conf, home);

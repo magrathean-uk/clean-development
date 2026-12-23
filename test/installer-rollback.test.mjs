@@ -262,7 +262,7 @@ test("a rollback never gives a user's own hook the Codex state of another one, a
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(read(claude.file)).hooks.SessionStart, [own]);
   // A number that JavaScript cannot hold exactly would come back changed.
-  const number = edited(".claude/settings.json", (text) => text.replace("{", '{\n  "theme": "dark",'), '{"id": 12345678901234567890}\n');
+  const number = edited(".claude/settings.json", (text) => text.replace(/^\{/, '{\n  "theme": "dark",'), '{"id": 12345678901234567890}\n');
   run = rollback(number.s, number.id);
   assert.equal(run.status, 1, run.stdout);
   assert.equal(read(number.file), number.text);

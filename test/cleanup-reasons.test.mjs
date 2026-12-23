@@ -124,7 +124,7 @@ test("a list ends with its total, its id and the command that approves it; an em
   const command = text.match(/clean-development cleanup --apply .*/)[0];
   assert.match(text, /--skip/);
   // The shell reads the command back as exactly the arguments that approve this list.
-  const read = spawnSync("/bin/sh", ["-c", `clean() { printf '%s\\n' "$@"; }; clean ${command}`], { encoding: "utf8" });
+  const read = spawnSync("/bin/sh", ["-s"], { input: `clean() { printf '%s\\n' "$@"; }; clean ${command}\n`, encoding: "utf8" });
   assert.deepEqual(read.stdout.split("\n"), ["clean-development", "cleanup", "--apply", list.id, "--project", project, ""]);
 });
 
