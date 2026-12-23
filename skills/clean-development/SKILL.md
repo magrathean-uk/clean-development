@@ -3,7 +3,7 @@ name: clean-development
 description: Storage placement and cleanup guidance for configured macOS development workstations. Use before builds with chosen output paths, VM, container or simulator work, copies between volumes, cleanup offers, large downloads or model pulls, or questions about disk space and file placement.
 ---
 
-# Clean Development 2026.12.0
+# Clean Development 2026.12.1
 
 Run `clean-development version` before relying on a command. Commands: `report`, `cleanup`, `layout`, `lanes`, `init`. The only hook is a SessionStart line. If the version differs from this heading, trust the command's own `--help`.
 
@@ -60,10 +60,10 @@ Offer to add lanes only when the SessionStart line says `lanes: none declared`. 
 
 ## What cleanup can offer
 
-Cleanup looks for worktrees and jobs only at `$CLEAN_DEV_WORK/worktrees/<repo>/<task>` and `$CLEAN_DEV_WORK/jobs/<repo>/<task>`, where `<repo>` is the name of the project folder. With `--project` it also offers the project's declared `buildDirs` and `depDirs`, but only those that resolve into a cache root.
+Cleanup looks for worktrees and jobs only at `$CLEAN_DEV_WORK/worktrees/<repo>/<task>` and `$CLEAN_DEV_WORK/jobs/<repo>/<task>`. For jobs, `<repo>` must be the name of the project folder; a worktree is matched through Git, whatever its folder is called. With `--project` it also offers the project's declared `buildDirs` and `depDirs`, but only those that resolve into a cache root.
 
-- A worktree must be clean and merged.
-- A finished job needs an empty file `.done` in its own task folder. Never put `.done` in the `<repo>` folder above it: that marks all jobs of the project as one finished item.
+- A worktree must be clean and merged, not locked and without submodules.
+- A finished job needs a regular file `.done` in its own task folder; its content does not matter. Never put `.done` in the `<repo>` folder above it: once every job there is finished, that offers the whole folder as one item.
 - Anything changed within the last 24 hours is left out, and adding `.done` counts as a change.
 
 ## When to run cleanup

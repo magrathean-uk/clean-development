@@ -13,7 +13,7 @@ This version targets macOS with Claude Code or Codex. OpenCode has environment r
 - Do not test against a live user home, real removable volume or authenticated coding-agent account. Use the fabricated homes and volumes in the test suite.
 - If a runtime version changes, update the coordinated release metadata and run `npm run check`.
 - `CONTRACT.md` is the public interface and a test compares it with the code, so a change to one needs the other.
-- Codex hook merge tests need Python 3.11 or later.
+- `npm run check` needs zsh and `python3`; the Codex hook merge tests need Python 3.11 or later.
 
 Run the source checks and isolated suite with a fresh test directory:
 

@@ -42,7 +42,7 @@ zsh test/env-modes.sh "$(mktemp -d /tmp/cdt.XXXXXX)/env"
 
 Use `/tmp`, not `$TMPDIR`. In an agent shell `$TMPDIR` can be on the external drive; the fixture would then count as part of the real volume, and a cleanup test would write to that drive's Trash.
 
-The checks and tests need zsh, and the Codex merge tests need Python 3.11 or later. Linux skips the tests that need macOS file locks, so a green Linux run says nothing about the installer.
+The checks and tests need zsh and `python3`; the Codex merge tests need Python 3.11 or later. Linux skips the tests that need macOS file locks, so a green Linux run says nothing about the installer.
 
 ## What must stay true
 
@@ -76,12 +76,12 @@ An installed release is immutable, and the installer refuses changed bytes under
 
 The version is recorded in:
 
-- `runtime/VERSION` and `runtime/lib/conf.mjs`;
+- `runtime/VERSION`, and `runtime/lib/conf.mjs` in the header line and in `VERSION`;
 - `machine/env.zsh`, in the header line and in `CLEAN_DEV_VERSION`;
 - `package.json` and the three plugin manifests;
 - the heading of `skills/clean-development/SKILL.md`.
 
-`npm run check` compares most of these, but not the `env.zsh` header line. Look at that line and the skill heading yourself. A new version gets an entry in `CHANGELOG.md`.
+`npm run check` compares all of these. A new version gets an entry in `CHANGELOG.md`.
 
 ## What needs approval first
 

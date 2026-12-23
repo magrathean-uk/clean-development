@@ -11,6 +11,8 @@ for (const p of ["package.json", "plugin.json", ".claude-plugin/plugin.json", ".
 }
 if (text("runtime/VERSION").trim() !== VERSION) errors.push("runtime/VERSION differs");
 if (!text("machine/env.zsh").includes(`export CLEAN_DEV_VERSION=${VERSION}\n`)) errors.push("env.zsh version differs");
+if (!text("machine/env.zsh").startsWith(`# Clean Development ${VERSION} `)) errors.push("env.zsh header version differs");
+if (!text("runtime/lib/conf.mjs").startsWith(`// clean-development ${VERSION}: `)) errors.push("runtime/lib/conf.mjs header version differs");
 if (!text("skills/clean-development/SKILL.md").split("\n").includes(`# Clean Development ${VERSION}`)) errors.push("skills/clean-development/SKILL.md: heading version differs");
 for (const harness of ["claude", "codex"]) {
   const doc = JSON.parse(text(`fragments/${harness}-hooks.json`));
