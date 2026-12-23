@@ -61,8 +61,8 @@ function json(run, status = 0) {
   assert.equal(run.status, status, run.stdout + run.stderr);
   return JSON.parse(status === 3 ? run.stderr : run.stdout);
 }
-function fixture(mounted = false) {
-  const s = sim({ mounted });
+function fixture(mounted = false, parent = "") {
+  const s = sim({ mounted, parent });
   const tmp = path.join(s.root, "terminal-tmp");
   fs.mkdirSync(tmp);
   s.env.TMPDIR = tmp;
@@ -496,9 +496,14 @@ test("contract hook command, envelope and context branches", () => {
 });
 
 test("contract install layout, records, locks and rollback paths", { skip: process.platform !== "darwin" && "Installer locks require Darwin APFS" }, () => {
-  const s = fixture(), spec = entries("Install layout"), M = path.join(s.home, "dev/machine");
-  const expand = (value) => value.replace(/^H(?=\/|$)/, s.home).replace(/^M(?=\/|$)/, M).replace(/\bV\b/g, VERSION);
-  const at = (name) => { assert.ok(spec[name], `contract install entry: ${name}`); return expand(spec[name]); };
+  // A folder on the way may have the name of a placeholder: the temporary folder of a Mac is called T.
+  const s = fixture(false, "V/T/F/I"), spec = entries("Install layout"), M = path.join(s.home, "dev/machine");
+  // So the placeholders are filled in before H and M become real paths.
+  const at = (name, ids = {}) => {
+    assert.ok(spec[name], `contract install entry: ${name}`);
+    return spec[name].replace(/\b[VTFI]\b/g, (key) => ({ V: VERSION, ...ids })[key] ?? key)
+      .replace(/^H(?=\/|$)/, () => s.home).replace(/^M(?=\/|$)/, () => M);
+  };
   const parent = path.join(s.root, "source"), src = path.join(parent, "clean-development");
   fs.mkdirSync(parent); fs.mkdirSync(src);
   // A fixture package excludes host sidecars, then declares every optional target explicitly.
@@ -523,14 +528,14 @@ test("contract install layout, records, locks and rollback paths", { skip: proce
     assert.ok(fs.existsSync(at(entry)), `contract installed ${entry}`);
     assert.ok(fs.statSync(at(entry)).isFile(), `contract installed ${entry}`);
   }
-  assert.equal(installed.receipt, at("receipt").replace(/\bT\b/g, T), "contract receipt path");
-  assert.equal(installed.rollbackRecord, at("record").replace(/\bT\b/g, T).replace(/\bF\b/g, "none"), "contract rollback path");
-  assert.equal(path.join(path.dirname(installed.runtime), staged), at("staging").replace(/\bT\b/g, T), "contract staging path");
+  assert.equal(installed.receipt, at("receipt", { T }), "contract receipt path");
+  assert.equal(installed.rollbackRecord, at("record", { T, F: "none" }), "contract rollback path");
+  assert.equal(path.join(path.dirname(installed.runtime), staged), at("staging", { T }), "contract staging path");
   assert.ok(held); assert.equal(fs.existsSync(at("install-lock")), false);
   const targets = ["cli", "hook", "environment", "policy", "claude", "codex", ...Object.keys(spec).filter((name) => name.startsWith("optional-"))];
-  equalSet(installed.files, targets.map(at), "contract activation paths");
+  equalSet(installed.files, targets.map((name) => at(name)), "contract activation paths");
   for (const target of targets) assert.ok(fs.statSync(at(target)).isFile(), `contract installed ${target}`);
-  assert.ok(fs.existsSync(at("backup").replace(/\bT\b/g, T).replace(/\bI\b/g, "0")));
+  assert.ok(fs.existsSync(at("backup", { T, I: "0" })));
   assert.ok(fs.lstatSync(path.dirname(path.dirname(at("hook")))).isDirectory());
   assert.ok(fs.readFileSync(at("hook"), "utf8").includes(`rt='${at("release")}'`));
   for (const sub of ["deps", "builds", "scratch", "trash"]) assert.ok(fs.statSync(path.join(s.int, sub)).isDirectory());

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { cli, mk, sim } from "./helpers.mjs";
+import { NO_MAINTENANCE, cli, mk, sim } from "./helpers.mjs";
 import { cleanup, cleanupText, applyCleanup, applyText } from "../runtime/lib/cleanup.mjs";
 
 const DAY = 86400000;
@@ -228,7 +228,7 @@ test("symlinks are never followed, missing claim targets protect containers, fin
 });
 
 function git(s, dir, ...args) {
-  const run = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: {
+  const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, ...args], { encoding: "utf8", env: {
     ...s.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid"
   } });
@@ -454,6 +454,7 @@ test("missing and mismatched ids refuse with exit 3 and no writes", () => {
     const run = cli(s, ["cleanup", ...args]);
     assert.equal(run.status, 3, run.stderr);
     assert.match(run.stderr, /cleanup refused:/);
+    assert.doesNotMatch(run.stderr, /\b[0-9a-f]{12}\b/, "a refusal must not hand out an ID that nobody has reviewed");
     console.log(`negative approval: exit ${run.status}; ${run.stderr.trim()}`);
     assert.deepEqual(snapshot(s.root), before);
   }

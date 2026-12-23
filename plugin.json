@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "clean-development",
-  "version": "2026.12.0",
-  "description": "Storage routing and safe session cleanup for configured development workstations. Hook setup is separate from plugin installation.",
+  "version": "2026.12.1",
+  "description": "Storage routing, a read-only report and approved, Trash-only cleanup for macOS development workstations. Hook setup is separate from plugin installation.",
   "author": {
     "name": "MAGRATHEAN UK LTD",
     "url": "https://github.com/magrathean-uk"
@@ -13,11 +13,11 @@
     "com.openai": {
       "interface": {
         "displayName": "Clean Development",
-        "shortDescription": "Storage routing and safe cleanup for configured workstations",
-        "longDescription": "Route caches, builds and scratch from machine policy, inspect cleanup, and protect long-running work. Claude Code and Codex lifecycle hooks are configured separately; OpenCode receives routing only.",
+        "shortDescription": "Storage routing and approved, Trash-only cleanup",
+        "longDescription": "Route caches and scratch from machine policy, preview cleanup, and move approved items to the Trash. Claude Code and Codex lifecycle hooks are configured separately; OpenCode receives routing only.",
         "developerName": "MAGRATHEAN UK LTD",
         "category": "Developer Tools",
-        "capabilities": ["Read"],
+        "capabilities": ["Read", "Write"],
         "defaultPrompt": ["Use Clean Development for storage, download-size and cleanup decisions."]
       }
     }

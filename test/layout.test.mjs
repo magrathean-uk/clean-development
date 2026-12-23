@@ -8,6 +8,7 @@ import { cli, hook, layoutSim, mk, plugin, sim, snapshot } from "./helpers.mjs";
 import { loadConf } from "../runtime/lib/conf.mjs";
 import { workRoot, detect } from "../runtime/lib/storage.mjs";
 import { cleanup } from "../runtime/lib/cleanup.mjs";
+import { checkLayout, layoutText } from "../runtime/lib/layout.mjs";
 
 const DAY = 86400000;
 
@@ -86,6 +87,96 @@ test("layout --check skips the external root when unmounted and is skipped witho
   assert.deepEqual(none.findings, []); assert.deepEqual(none.roots, []);
   assert.deepEqual(none.notes, ["no layout in storage.conf; layout check skipped"]);
   assert.match(cli(plain, ["layout", "--write-readmes"]).stdout, /nothing written/);
+});
+
+test("while the volume is away, links to it are notes and other broken links stay findings", () => {
+  const s = layoutSim({ mounted: false }), dev = path.join(s.home, "dev");
+  assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);
+  const link = path.join(dev, "lab-link");
+  fs.symlinkSync(path.join(s.vol, "dev", "lab"), link);
+  fs.symlinkSync(path.join(s.vol, "dev", "private-zone", "inner"), path.join(dev, "pointer"));
+  const r = result(check(s), 0);
+  assert.deepEqual(r.findings, []);
+  assert.deepEqual(r.notes, ["External not mounted; external layout checks skipped",
+    `${link} points to a volume that is not mounted; not checked`]);
+  assert.doesNotMatch(JSON.parse(hook(s, "session-start", "claude").stdout).hookSpecificOutput.additionalContext, /; layout:/);
+  // A missing target elsewhere, also one whose name only begins like the mount point, is still broken.
+  fs.symlinkSync("/nonexistent-target", path.join(dev, "dangling"));
+  fs.symlinkSync(`${s.vol}-other/lab`, path.join(dev, "neighbour"));
+  assert.deepEqual(result(check(s), 1).findings.map((f) => [f.path, f.detail]),
+    [[path.join(dev, "dangling"), "broken symlink"], [path.join(dev, "neighbour"), "broken symlink"]]);
+});
+
+// A layout without findings, and one work folder and one record to inspect.
+function inspected() {
+  const s = layoutSim();
+  assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);
+  const task = path.join(s.vol, "dev", "work", "jobs", "proj", "task"), record = path.join(s.home, "dev", "records", "app", "bundle");
+  for (const name of ["a", "b", "c"]) { mk(path.join(task, name)); mk(path.join(record, name)); }
+  return { s, task, record };
+}
+const PARTIAL = "layout: no findings in the parts checked (partial inspection)";
+const lastLine = (r) => layoutText(r).split("\n").at(-1);
+// Runs fn while listing `dir` fails as it does for a folder without read permission.
+function unreadable(dir, fn) {
+  const { readdirSync } = fs;
+  fs.readdirSync = function (p, ...rest) {
+    if (p === dir) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    return readdirSync.call(this, p, ...rest);
+  };
+  try { return fn(); } finally { fs.readdirSync = readdirSync; }
+}
+
+test("idle time is judged only after a complete walk", () => {
+  const { s, task } = inspected();
+  const later = { now: Date.now() + 20 * DAY }, note = `${task} is too large or not fully readable; idle time not judged`;
+  assert.equal(lastLine(checkLayout(s.env)), "layout: clean");
+  const full = checkLayout(s.env, later);
+  assert.deepEqual(kinds(full), [`idle-work ${task}`]); assert.deepEqual(full.notes, []);
+  assert.equal(lastLine(full), "layout: 1 finding");
+  // The walk visits the folder and its three files.
+  assert.deepEqual(kinds(checkLayout(s.env, { ...later, limits: { idleBudget: 4 } })), [`idle-work ${task}`]);
+  for (const r of [checkLayout(s.env, { ...later, limits: { idleBudget: 3 } }), unreadable(task, () => checkLayout(s.env, later))]) {
+    assert.deepEqual(r.findings, []); assert.deepEqual(r.notes, [note]); assert.equal(lastLine(r), PARTIAL);
+  }
+  // A folder with more names than one listing may hold is still judged within the budget.
+  assert.deepEqual(kinds(checkLayout(s.env, { ...later, limits: { listingLimit: 2 } })).filter((k) => k.startsWith("idle-work")), [`idle-work ${task}`]);
+  // Recent work needs no note, even when the walk stops early.
+  assert.equal(lastLine(checkLayout(s.env, { limits: { idleBudget: 1 } })), "layout: clean");
+});
+
+test("the size check reads whole folders and notes what it could not read", () => {
+  const { s, record } = inspected();
+  const stopped = checkLayout(s.env, { limits: { sizeBudget: 2 } });
+  assert.deepEqual(stopped.notes, ["size scan stopped after 2 entries"]); assert.equal(lastLine(stopped), PARTIAL);
+  const blocked = unreadable(record, () => checkLayout(s.env));
+  assert.deepEqual(blocked.notes, [`${record} is not fully readable; its size was not fully checked`]); assert.equal(lastLine(blocked), PARTIAL);
+  // Files beyond the listing limit count towards the size.
+  for (let i = 0; i < 12; i++) fs.truncateSync(mk(path.join(record, `part-${i}`), ""), 50 * 1024 * 1024);
+  const r = checkLayout(s.env, { limits: { listingLimit: 8 } });
+  assert.deepEqual(kinds(r), [`oversize ${record}`]);
+});
+
+test("a cut, unreadable or missing root or work folder makes the inspection partial", () => {
+  const { s, task } = inspected();
+  const dev = path.join(s.home, "dev"), jobs = path.dirname(path.dirname(task));
+  const incomplete = (p) => `${p} is too large or not readable; not all of its entries were checked`;
+  for (const dir of [dev, jobs, path.dirname(task)]) {
+    const r = unreadable(dir, () => checkLayout(s.env));
+    assert.deepEqual(r.findings, []); assert.deepEqual(r.notes, [incomplete(dir)], dir); assert.equal(lastLine(r), PARTIAL);
+  }
+  // Ignored names do not count towards the limit and are not printed.
+  const at = fs.readdirSync(dev).length;
+  mk(path.join(dev, "private-stuff", "x"));
+  assert.equal(lastLine(checkLayout(s.env, { limits: { listingLimit: at } })), "layout: clean");
+  const cut = checkLayout(s.env, { limits: { listingLimit: at - 1 } });
+  assert.ok(cut.notes.includes(incomplete(dev))); assert.equal(lastLine(cut), PARTIAL);
+  mk(path.join(dev, "a-stray"));
+  assert.equal(lastLine(checkLayout(s.env, { limits: { listingLimit: at - 1 } })), "layout: 1 finding (partial inspection)");
+  fs.rmSync(path.join(dev, "a-stray"));
+  fs.rmSync(path.join(s.vol, "dev"), { recursive: true });
+  const missing = checkLayout(s.env);
+  assert.deepEqual(missing.notes, [`${s.vol}/dev missing; its layout checks skipped`]); assert.equal(lastLine(missing), PARTIAL);
 });
 
 test("layout exit 2 on invalid layout entries, invalid policy and argument errors", () => {

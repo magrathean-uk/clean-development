@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026.12.1 - 23 December 2026
+
+Behaviour changes to know before you upgrade:
+
+- `report --check` exits 1 in a shell that has not loaded `env.zsh`, and when the drive is attached but its cache folder cannot be used. A drive that is away still passes. In internal mode the report gives the reason, in the text and as an optional `reason` field in the JSON.
+- `install.sh --rollback` refuses an install below a later one that is still committed or unfinished, and names it.
+- A lane command that starts with a hyphen or a plus sign is invalid.
+- `DEVDRIVE`, `DEV_CACHE_VOLUME`, `DEVLAB` and `DEVMODELS` always follow `storage.conf`; a value set by a parent shell no longer survives.
+- The hook merge refuses when removing an old Stop or SessionEnd entry would move another Codex hook away from its stored trust.
+
+Cleanup:
+
+- Prints a line with the reason for each worktree, job or declared folder that it leaves out, and leaves out locked worktrees and worktrees with submodules, which Git refuses to move.
+- Offers a repository's jobs folder as a whole only when every job in it is finished, and refuses a repeated `--skip` or `--project`.
+- A refused apply no longer prints the ID of a list that nobody has reviewed. Control and bidirectional characters in names are shown as escapes in the text output.
+
+Report and layout check:
+
+- A file that vanishes during the walk no longer makes a whole cache unavailable, unreadable entries are counted, a linked cache root is measured at its target, and the default Go module, pnpm and SwiftPM folders are in the list of caches outside the root.
+- The layout check adds a note instead of a finding when it could not read everything or the drive is away, and reads whole folders for the size check. A `runners.json` with the wrong shape gets a note.
+
+Shell and installer:
+
+- `env.zsh` no longer ends a `set -e` shell when the last command of `env.private.zsh` fails or the scratch folder cannot be created, and gives the policy key names back to a shell that uses them itself. Its warning about an invalid `storage.conf` names the command that shows the cause.
+- An upgrade leaves files alone that it does not change, so a later settings edit no longer blocks a rollback. The installer also tries the Python on `PATH`, names the symbolic link that makes it refuse, and flushes its lock to disk before publishing it. An install whose backups are missing or whose target folder became a link can be ended with `--recover ID --accept-current`.
+
+Documents: the skill asks for approval before every apply; the README and the guides cover naming the drive, which tools move by themselves and what to expect before the first install.
+
 ## 2026.12.0 - 16 December 2026
 
 - Calendar version numbering (`YYYY.M.N`); no change in behaviour. The command and installation contracts are unchanged.

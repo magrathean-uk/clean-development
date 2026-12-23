@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { cli, mk, runtime, sim } from "./helpers.mjs";
-import { report, reportText } from "../runtime/lib/report.mjs";
+import { report, reportText, walk } from "../runtime/lib/report.mjs";
 import { formatBytes, formatGiB } from "../runtime/lib/format.mjs";
 import { VERSION } from "../runtime/lib/conf.mjs";
 
@@ -146,6 +146,8 @@ test("report inventories both mode roots, drives and escaped caches without writ
     mk(path.join(s.home, ".npm", "cache"), "1234567");
     mk(path.join(s.home, "Library", "Caches", "pip", "cache"), "1234");
     mk(path.join(s.home, "Library", "Developer", "Xcode", "DerivedData", "cache"));
+    const defaults = ["go/pkg/mod", "Library/pnpm/store", "Library/Caches/org.swift.swiftpm"].map((name) => path.join(s.home, name));
+    for (const item of defaults) mk(path.join(item, "cache"), "12");
     if (mounted) mk(path.join(s.vol, ".cache", "escaped"), "123456789");
     const before = snapshot(s.root);
     const result = report(s.env);
@@ -158,6 +160,7 @@ test("report inventories both mode roots, drives and escaped caches without writ
     assert.ok(result.caches.some((c) => c.path === path.join(s.home, ".npm") && c.bytes === 7));
     assert.ok(result.caches.some((c) => c.path.endsWith("Library/Caches/pip")));
     assert.ok(result.caches.some((c) => c.path.endsWith("Xcode/DerivedData")));
+    for (const item of defaults) assert.ok(result.caches.some((c) => c.path === item && c.bytes === 2), item);
     if (mounted) assert.ok(result.caches.some((c) => c.path === path.join(s.vol, ".cache")));
     assert.match(reportText(result), /internal free: [\d,.]+ (?:B|KiB|MiB|GiB|TiB|PiB)/);
     assert.match(reportText(result), /external free:/);
@@ -170,7 +173,7 @@ test("report inventories both mode roots, drives and escaped caches without writ
 });
 
 test("report marks measurements incomplete when its shared time budget expires", () => {
-  const s = sim(), env = { ...s.env, CLEAN_DEV_REPORT_BUDGET_S: "0" };
+  const s = sim(), env = { ...s.env, DEVCACHE: s.ext, CLEAN_DEV_REPORT_BUDGET_S: "0" };
   mk(path.join(s.int, "large", "file"), "12345");
   for (let i = 0; i < 300; i++) mk(path.join(s.int, "large", `entry-${i}`), "x");
   mk(path.join(s.ext, "large", "file"), "67890");
@@ -211,6 +214,63 @@ test("report does not report a small slow measurement as complete", () => {
     assert.deepEqual(result.roots.map((item) => item.bytes), [null, null]);
     assert.ok(result.roots.every((item) => /incomplete.*time budget/.test(item.error)));
   } finally { fs.opendirSync = original; }
+});
+
+test("report skips vanished entries and counts unreadable ones, while a plain walk stays strict", (t) => {
+  const s = sim(), gone = path.join(s.int, "gone"), denied = path.join(s.int, "denied");
+  mk(path.join(s.int, "kept"), "12345");
+  const lstat = fs.lstatSync;
+  // The entry disappears after its folder was listed and before it is read.
+  t.mock.method(fs, "lstatSync", (item, ...args) => {
+    if (item === gone) fs.unlinkSync(gone);
+    if (item === denied) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return lstat(item, ...args);
+  });
+  mk(gone, "123");
+  const vanished = report(s.env).roots[0];
+  assert.equal(fs.existsSync(gone), false);
+  assert.equal(vanished.bytes, 5);
+  assert.equal(vanished.count, 2);
+  assert.equal(vanished.error, undefined);
+  mk(gone, "123");
+  assert.throws(() => walk(s.int), { code: "ENOENT" });
+  mk(denied, "123");
+  const partial = report(s.env).roots[0];
+  assert.equal(partial.bytes, 5);
+  assert.equal(partial.error, "incomplete: 1 entries could not be read");
+  assert.throws(() => walk(s.int), { code: "EACCES" });
+});
+
+test("report counts a folder that cannot be listed and keeps an error on the root itself", (t) => {
+  const s = sim(), closed = path.join(s.int, "closed");
+  mk(path.join(s.int, "kept"), "12345");
+  mk(path.join(closed, "file"), "123");
+  const openDir = fs.opendirSync;
+  let refused = closed, code = "EPERM";
+  t.mock.method(fs, "opendirSync", (item, ...args) => {
+    if (item === refused) throw Object.assign(new Error("denied"), { code });
+    return openDir(item, ...args);
+  });
+  const partial = report(s.env).roots[0];
+  assert.equal(partial.bytes, 5);
+  assert.equal(partial.error, "incomplete: 1 entries could not be read");
+  // A folder that was replaced by a file after its lstat has vanished; it is not unreadable.
+  code = "ENOTDIR";
+  assert.equal(report(s.env).roots[0].error, undefined);
+  code = "EPERM";
+  refused = s.int;
+  assert.deepEqual(report(s.env).roots[0], { path: s.int, bytes: null, error: "EPERM" });
+});
+
+test("report measures the target of a linked cache root under its configured path", () => {
+  const s = sim({ mounted: false }), target = path.join(s.root, "real-cache");
+  mk(path.join(target, "deps", "file"), "x".repeat(4321));
+  fs.symlinkSync(target, s.int);
+  const root = report(s.env).roots[0];
+  assert.equal(root.path, s.int);
+  assert.equal(root.bytes, 4321);
+  fs.rmSync(target, { recursive: true });
+  assert.deepEqual(report(s.env).roots[0], { path: s.int, bytes: null, error: "ENOENT" });
 });
 
 test("report closes each directory before opening a nested directory", (t) => {
@@ -280,6 +340,42 @@ fs.opendirSync = (item, ...args) => {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     if (childPid) try { process.kill(childPid, "SIGKILL"); } catch { /* already exited */ }
   }
+});
+
+test("report --check fails in a shell that has not loaded the environment", () => {
+  const s = sim(), row = { name: "DEVCACHE", value: "", reason: "environment not loaded; source ~/dev/machine/env.zsh in this shell" };
+  for (const extra of [{}, { DEVCACHE: "" }]) {
+    const bare = { ...s, env: { ...s.env, ...extra } };
+    const run = cli(bare, ["report", "--check", "--json"]);
+    assert.equal(run.status, 1, run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout).routing, [row]);
+    assert.equal(cli(bare, ["report"]).status, 0, "a full report exits 0 whatever it finds");
+  }
+  s.env.DEVCACHE = s.ext;
+  assert.equal(cli(s, ["report", "--check"]).status, 0);
+});
+
+test("report --check fails when the attached drive has no cache folder and passes when the drive is away", () => {
+  const s = sim();
+  fs.rmdirSync(s.ext);
+  s.env = routed(s, false);
+  const attached = cli(s, ["report", "--check", "--json"]);
+  assert.equal(attached.status, 1, attached.stderr);
+  const result = JSON.parse(attached.stdout);
+  assert.equal(result.mode, "internal");
+  assert.equal(result.reason, `${s.ext} unusable (ENOENT)`);
+  assert.deepEqual(result.routing, [{ name: "EXTERNAL_CACHE", value: s.ext,
+    reason: `drive attached but not usable, using internal storage: ${result.reason}` }]);
+  assert.equal(fs.existsSync(s.ext), false, "the check does not create the folder");
+  const away = sim({ mounted: false });
+  away.env = routed(away, false);
+  const run = cli(away, ["report", "--check"]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /^mode: internal; .*\ninternal because: test: volume treated as absent$/m);
+  const external = sim();
+  external.env = routed(external, true);
+  assert.equal(Object.hasOwn(report(external.env), "reason"), false);
+  assert.doesNotMatch(reportText(report(external.env)), /internal because/);
 });
 
 test("report --check rejects each escaped cache variable in terminal and agent shells", () => {

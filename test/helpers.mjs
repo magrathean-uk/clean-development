@@ -27,10 +27,19 @@ export function privateTestSource(name) {
   if (relative === null || path.isAbsolute(relative) || relative.split(/[\\/]/).includes("..")) return null;
   return path.join(path.dirname(plugin), relative);
 }
+// A fixture on a real mounted volume would count as part of it, and a cleanup test would use that drive's Trash.
+// Only the beginning of the real path counts: a fixture has a folder called Volumes of its own.
+export function refuseMountedVolume(dir) {
+  let existing = path.resolve(dir), rest = "";
+  while (!fs.existsSync(existing)) { rest = path.join(path.basename(existing), rest); existing = path.dirname(existing); }
+  const real = path.join(fs.realpathSync.native(existing), rest);
+  if (real.startsWith("/Volumes/")) throw new Error(`CLEAN_DEV_TEST_DIR is on a mounted volume (${real}); use a folder on the internal disk, such as one from mktemp -d /tmp/cdt.XXXXXX`);
+}
 // parent: an extra folder name between CLEAN_DEV_TEST_DIR and the fixture (fixture paths must not affect results).
 export function sim({ mounted = true, parent = "", volume = "External" } = {}) {
   if (!process.env.CLEAN_DEV_TEST_DIR || !path.isAbsolute(process.env.CLEAN_DEV_TEST_DIR)) throw new Error("CLEAN_DEV_TEST_DIR must be absolute scratch");
   const base = path.join(process.env.CLEAN_DEV_TEST_DIR, parent);
+  refuseMountedVolume(base);
   fs.mkdirSync(base, { recursive: true });
   const root = fs.realpathSync(fs.mkdtempSync(path.join(base, "safety-")));
   const home = path.join(root, "home");
@@ -56,16 +65,20 @@ export function cli(s, args) {
   return spawnSync(process.execPath, [path.join(runtime, "bin", "clean-development.mjs"), ...args], {
     cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
 }
+// For every fixture call of git: a commit may start housekeeping that goes on in the background and changes .git while a
+// test compares it.
+export const NO_MAINTENANCE = ["-c", "maintenance.auto=false"];
 export function mk(p, text = "sentinel") { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; }
 
 // Include metadata as well as bytes: rewriting identical content is still a side effect.
 export function snapshot(root) {
   const rows = [];
   function visit(item) {
-    // The scan lock of a cleanup or report run lives in the state dir (sim() creates it); it is state, not fixture content.
-    if (item.endsWith(path.join("state", "clean-development"))) return;
-    const st = fs.lstatSync(item);
-    rows.push([path.relative(root, item), st.mode, st.ino, st.mtimeMs, st.ctimeMs,
+    // A cleanup or report run takes the scan lock in the state folder. That file, and so the folder's own times, may
+    // change; everything else in the folder is compared.
+    if (item.endsWith(path.join("state", "clean-development", "scan.lock"))) return;
+    const st = fs.lstatSync(item), state = item.endsWith(path.join("state", "clean-development"));
+    rows.push([path.relative(root, item), st.mode, st.ino, state ? null : st.mtimeMs, state ? null : st.ctimeMs,
       st.isSymbolicLink() ? fs.readlinkSync(item) : st.isFile() ? fs.readFileSync(item).toString("base64") : null]);
     if (st.isDirectory()) for (const name of fs.readdirSync(item).sort()) visit(path.join(item, name));
   }

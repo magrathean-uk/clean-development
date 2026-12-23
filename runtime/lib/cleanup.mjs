@@ -27,6 +27,13 @@ function maxEntries(env) {
 }
 class Incomplete extends Error {}
 
+// Control, line-break and bidirectional characters in a name are shown as \u000a and so on, so that a name can neither
+// look like another line of the output nor reach the terminal as an escape code. A backslash that already begins such
+// a sequence is escaped too, so that two different names never look the same.
+const visible = (text) => String(text).replace(
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]|\\(?=u[0-9a-f]{4})/g,
+  (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 // Keep each checkout name, including aliases, because a job's ownership is keyed by that name.
 // Ignored names are dropped before anything below them is read.
 function checkouts(parent, errors, ignored) {
@@ -44,13 +51,13 @@ function checkouts(parent, errors, ignored) {
   return found;
 }
 
-// Ignored names are dropped from the listing before anything below them is read.
+// Ignored names are dropped from the listing before anything below them is read. Each error is a path and its code.
 function directories(parent, errors, ignored) {
   try {
     return fs.readdirSync(parent, { withFileTypes: true }).filter((d) => !ignored?.(d.name) && d.isDirectory())
       .map((d) => path.join(parent, d.name)).sort();
   } catch (e) {
-    if (e.code !== "ENOENT") errors?.push(parent);
+    if (e.code !== "ENOENT") errors.push({ path: parent, code: e.code });
     return [];
   }
 }
@@ -59,36 +66,75 @@ function authorityDirectories(c, ignored, tick) {
   const errors = [];
   const roots = [...new Set(["source", ...c.conf.devRepoDirs])].map((name) => path.join(c.home, "dev", name));
   const repos = roots.flatMap((dir) => { tick(); return checkouts(dir, errors, ignored); });
-  const worktrees = c.work ? directories(path.join(c.work, "worktrees"), errors, ignored)
-    .flatMap((dir) => { tick(); return directories(dir, errors, ignored); }) : [];
-  return { repos, worktrees, errors };
+  const unreadable = [];
+  const worktrees = c.work ? directories(path.join(c.work, "worktrees"), unreadable, ignored)
+    .flatMap((dir) => { tick(); return directories(dir, unreadable, ignored); }) : [];
+  return { repos, worktrees, errors: [...errors, ...unreadable.map((e) => e.path)] };
 }
 
+// ok: Git answered yes. Otherwise status tells a real "no" (1 for the queries below) from a failure, code names a spawn
+// error such as ENOENT or ETIMEDOUT, and stderr holds Git's own message.
 function git(dir, args) {
   const r = spawnSync("git", ["--no-optional-locks", "-C", dir, ...args], {
     encoding: "utf8", timeout: 10000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
   });
-  return r.status === 0 ? r.stdout.trim() : null;
+  return { ok: r.status === 0, status: r.status, code: r.error?.code ?? r.signal, out: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
+}
+
+// Why a Git call failed, in one line. Git's message is left out when any run of words in it is an ignored name.
+function gitFailure(r, ignored) {
+  if (r.code) return r.code;
+  const line = r.stderr.split("\n")[0], parts = line.split(/([\s/'":(),]+)/);
+  const hidden = parts.some((_, from) => parts.some((_, to) => to >= from && ignored(parts.slice(from, to + 1).join(""))));
+  return line && !hidden ? line : `exit ${r.status}`;
 }
 
 // git's own answer for a checkout's common dir (real path), or null.
 function gitCommonDir(dir) {
-  const out = git(dir, ["rev-parse", "--git-common-dir"]);
-  try { return out ? realPath(path.resolve(dir, out)) : null; } catch { return null; }
+  const { ok, out } = git(dir, ["rev-parse", "--git-common-dir"]);
+  try { return ok && out ? realPath(path.resolve(dir, out)) : null; } catch { return null; }
 }
 
-function mergedCleanWorktree(dir) {
-  try { if (!fs.lstatSync(path.join(dir, ".git")).isFile()) return false; } catch { return false; }
+// Null for a merged, clean worktree that Git can move; otherwise the reason to leave it out. Only a clear yes is null.
+function worktreeObstacle(dir, ignored) {
+  const failed = (command, r) => `git ${command} failed: ${gitFailure(r, ignored)}`;
+  try { if (!fs.lstatSync(path.join(dir, ".git")).isFile()) return "not a linked worktree"; } catch (e) { return e.code; }
+  const gitdir = checkoutGitDir(dir);
+  if (!gitdir) return "unreadable Git directory";
+  // git worktree move refuses both of these.
+  for (const [file, reason] of [[path.join(gitdir, "locked"), "locked worktree"], [path.join(dir, ".gitmodules"), "contains submodules"]]) {
+    try { fs.lstatSync(file); return reason; } catch (e) { if (e.code !== "ENOENT") return e.code; }
+  }
+  const status = git(dir, ["status", "--porcelain", "--untracked-files=normal"]);
+  if (status.out) return "uncommitted or untracked files";
+  if (!status.ok) return failed("status", status);
   const top = git(dir, ["rev-parse", "--show-toplevel"]);
-  if (!top || realPath(top) !== realPath(dir) || git(dir, ["status", "--porcelain", "--untracked-files=normal"]) !== "") return false;
-  let base = git(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (!top.ok) return failed("rev-parse", top);
+  if (!top.out || realPath(top.out) !== realPath(dir)) return "Git reports a different top folder";
+  const remote = git(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (!remote.ok && remote.status !== 1) return failed("symbolic-ref", remote);
+  let base = remote.ok ? remote.out : "";
   if (!base) {
     // Without a recorded remote default, accept only an unambiguous conventional local default.
-    const defaults = ["refs/heads/main", "refs/heads/master"].filter((ref) => git(dir, ["show-ref", "--verify", ref]) !== null);
-    if (defaults.length !== 1) return false;
+    const defaults = [];
+    for (const ref of ["refs/heads/main", "refs/heads/master"]) {
+      const found = git(dir, ["show-ref", "--verify", "--quiet", ref]);
+      if (found.ok) defaults.push(ref);
+      else if (found.status !== 1) return failed("show-ref", found);
+    }
+    if (defaults.length !== 1) return "no clear default branch";
     [base] = defaults;
   }
-  return git(dir, ["merge-base", "--is-ancestor", "HEAD", base]) !== null;
+  const merged = git(dir, ["merge-base", "--is-ancestor", "HEAD", base]);
+  if (merged.ok) return null;
+  if (merged.status !== 1) return failed("merge-base", merged);
+  const name = base.replace(/^refs\/(?:heads|remotes)\//, "");
+  return `has commits that are not in ${name.split("/").some(ignored) ? "the default branch" : name}; a squash or rebase merge looks like this`;
+}
+
+// True or false for a job folder with or without a .done file; an error code when that cannot be told.
+function jobDone(dir) {
+  try { return fs.lstatSync(path.join(dir, ".done")).isFile(); } catch (e) { return e.code === "ENOENT" ? false : e.code; }
 }
 
 // Reads a small regular file without following a link or blocking: a FIFO, device, link or file of max bytes or more
@@ -228,23 +274,32 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
     env.TMPDIR && (env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID) ? path.dirname(env.TMPDIR) : null]
     .filter(Boolean).map(realPath);
   const entryCap = maxEntries(env);
+  const note = (line) => { if (!skipped.includes(line)) skipped.push(line); };
+  // Whether an ignored name is part of a path: below the root that holds it, or anywhere when no known root does.
+  const bases = [...roots, ...(work ? [work] : []), realPath(c.home)];
+  const hidden = (item) => {
+    const base = bases.find((root) => inside(root, item));
+    return (base ? path.relative(base, item) : item).split(path.sep).some(ignored);
+  };
+  const skip = (item, reason) => { if (!hidden(item)) note(`skipped: ${item} (${reason})`); };
   function add(item, kind, reason, minAge = DAY) {
     try {
-      if (!plainDirectory(item) || own.some((p) => overlaps(p, item))) return;
+      if (!plainDirectory(item)) return;
       // No root or aggregate, even if a project claims it or a work root is misconfigured.
-      if (roots.some((root) => inside(item, root) || path.dirname(item) === root)) return;
+      if (roots.some((root) => inside(item, root) || path.dirname(item) === root)) { skip(item, "a cache root or one of its main folders is never moved whole"); return; }
       if (kind !== "c" && roots.some((root) => inside(path.join(root, "deps"), item))) return;
       // Containment on the real path: the item must lie in a cache root or the work root.
       const base = [...roots, ...(work ? [work] : [])].find((root) => inside(root, item));
       if (!base) return;
       // A path through an ignored name is neither selected nor reported.
       if (path.relative(base, item).split(path.sep).some(ignored)) return;
+      if (own.some((p) => overlaps(p, item))) { skip(item, "in use by this shell"); return; }
       tick();
       const checked = protection(item, keep, ignored, { maxEntries: entryCap, deadline: Math.min(deadline, performance.now() + CANDIDATE_BUDGET_MS) });
       if (checked.kept) { skipped.push(`kept: ${item} (${checked.kept})`); return; }
       if (checked.hidden) { skipped.push(`skipped: ${item} (contains an ignored name)`); return; }
       const { fingerprint } = checked;
-      if (now - fingerprint.newest < minAge) return;
+      if (now - fingerprint.newest < minAge) { skip(item, "changed less than 24 hours ago"); return; }
       items.push({ path: item, kind, reason, ...fingerprint });
     } catch (e) {
       if (e instanceof Incomplete) throw e;
@@ -274,45 +329,87 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
     const protectedProjects = claimed.filter((entry) => !entry.enabled);
     const blockedScope = scope && ((projectGit !== null && !primary.has(projectGit)) ||
       protectedProjects.some((entry) => sameProject(entry.project)));
-    for (const dir of worktrees) {
+    if (scope) {
+      for (const p of discoveryErrors) note(`skipped: worktrees and jobs (unreadable ${hidden(p) ? "folder with an ignored name" : p})`);
+    }
+    // One line per worktree; an error in discovery or a blocked scope drops them all and has its own line.
+    for (const dir of discoveryErrors.length || blockedScope ? [] : worktrees) {
       tick();
       const common = commonDir(dir);
-      if (discoveryErrors.length || blockedScope || !primary.has(common) || protectedProjects.some((entry) => entry.project === dir ||
-        commonDir(entry.project) === common)) continue;
+      let obstacle;
+      if (common === null) obstacle = "unreadable Git directory";
+      else if (!primary.has(common)) obstacle = "its primary checkout is outside the configured repository folders";
+      else if (protectedProjects.some((entry) => entry.project === dir || commonDir(entry.project) === common)) obstacle = "the project file is disabled or invalid";
+      else obstacle = worktreeObstacle(dir, ignored);
       // Ask git as well before listing a scoped worktree: its common dir must be the project's.
-      if (mergedCleanWorktree(dir) && (!scope || gitCommonDir(dir) === projectGit)) add(dir, "a", "merged clean worktree");
+      if (!obstacle && scope && gitCommonDir(dir) !== projectGit) obstacle = "Git reports a different repository";
+      if (obstacle) skip(dir, obstacle);
+      else add(dir, "a", "merged clean worktree");
     }
-    const jobGroups = work && !blockedScope && !discoveryErrors.length ? directories(path.join(work, "jobs"), null, ignored) : [];
+    const unreadable = [];
+    const jobGroups = work && !blockedScope && !discoveryErrors.length ? directories(path.join(work, "jobs"), unreadable, ignored) : [];
+    for (const e of unreadable) skip(e.path, e.code);
     for (const group of jobGroups) {
       const name = path.basename(group);
       if (scope && name !== path.basename(scope)) continue;
       const ownership = jobOwnership(repos, protectedProjects, name, scope);
-      if (ownership.blocked) continue;
+      if (ownership.blocked) { skip(group, "the project file is disabled or invalid"); continue; }
       if (ownership.ambiguous) {
         skipped.push(`skipped: ${group} (jobs of another repository named ${name})`);
         continue;
       }
-      for (const dir of [group, ...directories(group, null, ignored)]) {
-        tick();
-        let done = false;
-        try { done = fs.lstatSync(path.join(dir, ".done")).isFile(); } catch { /* unfinished */ }
-        if (done) add(dir, "b", "completed job (.done)");
+      const failed = [], all = directories(group, failed, null), tasks = all.filter((dir) => !ignored(path.basename(dir)));
+      for (const e of failed) skip(e.path, e.code);
+      const states = new Map([group, ...tasks].map((dir) => { tick(); return [dir, jobDone(dir)]; }));
+      for (const [dir, state] of states) if (typeof state === "string") skip(dir, state);
+      // A finished group is offered whole only when every task in it is finished. An ignored task is never read, so it
+      // counts as unfinished.
+      if (states.get(group) === true && !failed.length) {
+        const open = tasks.find((dir) => states.get(dir) !== true);
+        if (open) skip(group, `.done here, but ${path.basename(open)} ${states.get(open) === false ? "is not finished" : "could not be checked"}`);
+        else if (tasks.length < all.length) skip(group, ".done here, but a job in it is not finished");
+        else add(group, "b", "completed job (.done)");
+      }
+      for (const dir of tasks) if (states.get(dir) === true) { tick(); add(dir, "b", "completed job (.done)"); }
+    }
+    // Causes that already have a line of their own in this run.
+    const explained = new Set(scope ? discoveryErrors : []);
+    if (scope) {
+      const subject = hidden(scope) ? "the selected project" : scope;
+      let problem = null;
+      try { if (!fs.statSync(scope).isDirectory()) problem = "not a directory"; }
+      catch (e) { problem = e.code === "ENOENT" ? "not a directory" : e.code; }
+      if (problem) note(`skipped: ${subject} (${problem})`);
+      if (blockedScope) {
+        if (!problem && projectGit !== null && !primary.has(projectGit)) note(`skipped: ${subject} (its primary checkout is outside the configured repository folders)`);
+        for (const entry of protectedProjects.filter((e) => sameProject(e.project))) {
+          const file = path.join(entry.project, ".clean-development.json"), invalid = errors.includes(file);
+          explained.add(file);
+          if (!problem) note(`skipped: ${subject} (the project file ${hidden(file) ? "" : `${file} `}is ${invalid ? "invalid" : "disabled"})`);
+        }
       }
     }
+    const unexplained = [...new Set(errors)].filter((file) => !explained.has(file)).sort();
     if (scope && !blockedScope) {
       const mine = claimed.filter((entry) => entry.project === scope && entry.enabled).flatMap((entry) => entry.paths);
       const others = claimed.filter((entry) => !sameProject(entry.project)).flatMap((entry) => entry.paths);
       if (mine.length && errors.length) {
         // An unreadable claim file might claim the same folders: list none of this project's.
-        for (const file of [...new Set(errors)].sort()) skipped.push(`skipped: claims of ${scope} (unreadable ${file})`);
+        for (const file of unexplained) note(`skipped: claims of ${hidden(scope) ? "the selected project" : scope} (unreadable ${hidden(file) ? "file in a folder with an ignored name" : file})`);
+        if (!unexplained.length) note(`skipped: claims of ${hidden(scope) ? "the selected project" : scope} (the same unreadable paths)`);
       } else for (const dir of mine) {
-        if (!roots.some((root) => inside(root, dir))) continue;
+        if (!roots.some((root) => inside(root, dir))) {
+          let exists = false;
+          try { exists = fs.lstatSync(dir).isDirectory(); } catch { /* missing or unreadable: nothing to report */ }
+          if (exists && !dir.split(path.sep).some(ignored)) note(`skipped: ${dir} (outside the cache roots; only folders in a cache root can be moved)`);
+          continue;
+        }
         if (others.some((p) => overlaps(p, dir))) { skipped.push(`kept: ${dir} (claimed by another project)`); continue; }
         add(dir, "c", "project claim");
       }
       // A project run never sweeps other owners' builds and scratch.
-    } else if (errors.length) {
-      for (const file of [...new Set(errors)].sort()) skipped.push(`unknown-owner: skipped (unreadable claim ${file})`);
+    } else if (unexplained.length) {
+      for (const file of unexplained) note(`unknown-owner: skipped (unreadable claim ${hidden(file) ? "in a folder with an ignored name" : file})`);
     }
     // One row per path; nothing that contains a path skipped in this run; no ancestor/descendant pairs.
     const unique = [...new Map(items.map((item) => [item.path, item])).values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
@@ -333,11 +430,11 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
 
 export function cleanupText(result, { project, width } = {}) {
   const rows = result.items.flatMap((item, index) => [
-    `${index + 1}. ${item.path}`,
-    ...formatRows([{ label: "size", value: formatBytes(item.bytes) }, { label: "reason", value: item.reason }], { width })
+    `${index + 1}. ${visible(item.path)}`,
+    ...formatRows([{ label: "size", value: formatBytes(item.bytes) }, { label: "reason", value: visible(item.reason) }], { width })
   ]);
-  return [project ? `scope: ${realPath(project)}` : "scope: discovered projects",
-    ...rows, ...result.skipped,
+  return [project ? `scope: ${visible(realPath(project))}` : "scope: discovered projects",
+    ...rows, ...result.skipped.map(visible),
     ...(!result.incomplete && !result.items.length ? ["No eligible cleanup candidates in this scope."] : []),
     result.incomplete ? "incomplete: time budget reached" : `list: ${result.id}`].join("\n");
 }
@@ -400,7 +497,7 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
   // No writes, including creating the Trash, until the complete list matches.
   const result = cleanup(env, { project, now });
   if (result.incomplete) return { status: 3, error: "cleanup refused: rescan incomplete (time budget reached); nothing moved" };
-  if (id !== result.id) return { status: 3, error: `cleanup refused: list changed or id does not match; list: ${result.id}` };
+  if (id !== result.id) return { status: 3, error: "cleanup refused: list changed or id does not match; nothing moved. Run the preview again with the same --project and review the new list" };
   const excluded = new Set();
   if (skip !== undefined) {
     if (typeof skip !== "string" || !/^[1-9]\d*(?:,[1-9]\d*)*$/.test(skip)) throw new Error("--skip needs comma-separated row numbers");
@@ -448,8 +545,11 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
         // fingerprint since the list was made skips the item and retracts its manifest line (see CONTRACT.md).
         if (!authorisedForMove(item, c, project)) throw new Error("candidate changed: project authority");
         if (!plainDirectory(item.path)) throw new Error("candidate changed: no longer a plain directory");
-        if (item.kind === "a" && (!mergedCleanWorktree(item.path) || gitCommonDir(item.path) !== repository))
-          throw new Error("candidate changed: worktree is no longer merged and clean");
+        if (item.kind === "a") {
+          const obstacle = worktreeObstacle(item.path, ignored);
+          if (obstacle || gitCommonDir(item.path) !== repository)
+            throw new Error(`candidate changed: worktree is no longer merged and clean${obstacle ? ` (${obstacle})` : ""}`);
+        }
         const recheck = protection(item.path, keep, ignored, { maxEntries: entryCap, deadline: performance.now() + CANDIDATE_BUDGET_MS });
         if (recheck.kept) throw new Error(`candidate changed: kept (${recheck.kept})`);
         if (recheck.hidden) throw new Error("candidate changed: contains an ignored name");
@@ -459,8 +559,8 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
         if (late) throw new Error(`candidate changed: ${late}`);
         moveAttempted = true;
         if (item.kind === "a") {
-          if (git(repository, [`--git-dir=${repository}`, "worktree", "move", item.path, destination]) === null)
-            throw new Error("git worktree move failed; inspect the manifest and Git registration");
+          const move = git(repository, [`--git-dir=${repository}`, "worktree", "move", item.path, destination]);
+          if (!move.ok) throw new Error(`git worktree move failed: ${gitFailure(move, ignored)}`);
         } else fs.renameSync(item.path, destination); // EXDEV is an item failure; there is no copy fallback.
         offset = undefined;
         moved.push({ ...item, destination, manifest: group.manifest });
@@ -495,22 +595,22 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
 }
 
 export function applyText(result, { skipped = 0, width } = {}) {
-  if (result.error) return result.error;
+  if (result.error) return visible(result.error);
   const manifests = [...new Set(result.moved.map((item) => item.manifest))];
   return [`moved: ${result.moved.length} ${result.moved.length === 1 ? "item" : "items"}, ${formatBytes(result.bytes)}`,
     ...(result.failed.length ? [`errors reported: ${result.failed.length}`] : []),
     ...(skipped ? [`skipped by request: ${skipped} ${skipped === 1 ? "item" : "items"}`] : []),
     ...(!result.moved.length && !skipped && !result.failed.length ? ["No candidates were selected."] : []),
-    ...result.volumes.flatMap((volume) => [`volume: ${volume.path}`, ...formatRows([
+    ...result.volumes.flatMap((volume) => [`volume: ${visible(volume.path)}`, ...formatRows([
       { label: "volume moved", value: formatBytes(volume.bytes) },
       { label: "free", value: formatBytes(volume.free) }
     ], { width })]),
     ...result.moved.flatMap((item) => formatRows([
-      { label: "original", value: item.path }, { label: "Trash", value: item.destination }
+      { label: "original", value: visible(item.path) }, { label: "Trash", value: visible(item.destination) }
     ], { width })),
-    ...formatRows(manifests.map((file) => ({ label: "manifest", value: file })), { width }),
+    ...formatRows(manifests.map((file) => ({ label: "manifest", value: visible(file) })), { width }),
     ...(result.moved.some((item) => item.kind !== "a") ? ["To restore a folder, move the folder from Trash back to its original path."] : []),
     ...(result.moved.some((item) => item.kind === "a") ? ['To restore a worktree, run git -C "<Trash path>" worktree move "<Trash path>" "<original path>".'] : []),
     ...(result.moved.length ? ["Space returns when the Trash is emptied."] : []),
-    ...result.failed.map((entry) => `error: ${entry.path} (${entry.error})`)].join("\n");
+    ...result.failed.map((entry) => `error: ${visible(entry.path)} (${visible(entry.error)})`)].join("\n");
 }

@@ -157,17 +157,21 @@ export function withLock(lockPath, fn, { boot = bootIdentity() } = {}) {
   // while this process was paused is left as it is.
   const releaseTmp = () => { try { unlinkHeld(tmp, fd, ownBody(fd, token)); } catch { /* a replaced or vanished temp is left */ } };
   const drop = () => { releaseTmp(); try { fs.closeSync(fd); } catch { /* ignore */ } };
+  let step = "write";
   try {
     const data = Buffer.from(JSON.stringify(body));
     let off = 0;
     while (off < data.length) off += fs.writeSync(fd, data, off, data.length - off, off);
+    // The receipts that follow are durable, so a power cut must not leave a published lock with an empty body.
+    fs.fsyncSync(fd);
     testStop("acquire:before-link");
+    step = "link";
     if (refused("link")) throw errnoError("EPERM");
     fs.linkSync(tmp, lockPath);
   } catch (e) {
     drop();
     if (e.code === "EEXIST") return { locked: true, owner: readJsonOrNull(lockPath), recoveryRequired: true };
-    return { locked: true, unsupported: `lock link ${e.code || e.message}` };
+    return { locked: true, unsupported: `lock ${step} ${e.code || e.message}` };
   }
   try {
     testStop("acquire:after-link");

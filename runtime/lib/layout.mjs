@@ -21,9 +21,13 @@ function globMatcher(patterns) {
   return (name) => res.some((re) => re.test(name));
 }
 
-// Names only: ignored names are dropped here, before any caller reads their metadata.
-function list(dir, ignored) {
-  try { return fs.readdirSync(dir).sort().filter((name) => !ignored?.(name)).slice(0, LISTING_LIMIT); } catch { return []; }
+// Names only: ignored names are dropped here, before any caller reads their metadata. `complete` is false when the
+// folder could not be read or held more than `limit` names.
+function list(dir, ignored, limit) {
+  try {
+    const names = fs.readdirSync(dir).sort().filter((name) => !ignored(name));
+    return { names: names.slice(0, limit), complete: names.length <= limit };
+  } catch { return { names: [], complete: false }; }
 }
 const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
 
@@ -42,7 +46,8 @@ export function layoutRoots(conf, home) {
 }
 
 // Resolves a link one component at a time with lstat and readlink. A component below a scope root whose name is ignored
-// stops the resolution before it is read ({ ignored: true }); a missing component or a loop is { broken: true }.
+// stops the resolution before it is read ({ ignored: true }); a missing component or a loop is { broken: true }. For a
+// missing component, `path` is the full path that could not be reached and `rest` the parts that were not resolved.
 export function resolveLink(p, ignored, scopes) {
   let parts = path.resolve(p).split(path.sep).filter(Boolean), current = path.sep, hops = 0;
   while (parts.length) {
@@ -51,7 +56,7 @@ export function resolveLink(p, ignored, scopes) {
     if (name === "..") { current = path.dirname(current); continue; }
     if (ignored(name) && scopes.some((root) => inside(root, current))) return { ignored: true };
     const next = path.join(current, name), st = lstat(next);
-    if (!st) return { broken: true };
+    if (!st) return { broken: true, path: path.join(next, ...parts), rest: parts };
     if (st.isSymbolicLink()) {
       if (++hops > 40) return { broken: true };
       let target;
@@ -122,42 +127,51 @@ function existingReadme(file) {
 
 function hasGit(dir) { return !!lstat(path.join(dir, ".git")); }
 
-// Stops as soon as the limit is passed or the shared budget runs out (null: unknown).
+// Stops as soon as the limit is passed or the shared budget runs out (null: unknown). `complete` is false when an entry
+// could not be read. Listings are cut only where the budget would run out anyway.
 function boundedSize(item, limit, budget, ignored) {
-  let bytes = 0;
+  let bytes = 0, complete = true;
   const stack = [item];
   while (stack.length) {
     const p = stack.pop();
     if (budget.left-- <= 0) return null;
     const st = lstat(p);
-    if (!st) continue;
-    if (st.isDirectory()) for (const name of list(p, ignored)) stack.push(path.join(p, name));
-    else bytes += st.size;
-    if (bytes > limit) return bytes;
+    if (!st) { complete = false; continue; }
+    if (st.isDirectory()) {
+      const listing = list(p, ignored, budget.left + 1);
+      if (!listing.complete) complete = false;
+      for (const name of listing.names) stack.push(path.join(p, name));
+    } else bytes += st.size;
+    if (bytes > limit) break;
   }
-  return bytes;
+  return { bytes, complete };
 }
 
-function boundedNewest(item, ignored) {
-  let newest = 0, left = IDLE_BUDGET;
+// `complete` is false when the budget ran out or an entry could not be read: newer work may exist. As above, a listing is
+// cut only where the budget would run out anyway.
+function boundedNewest(item, ignored, budget) {
+  let newest = 0, left = budget, complete = true;
   const stack = [item];
   while (stack.length && left-- > 0) {
     const p = stack.pop();
     const st = lstat(p);
-    if (!st) continue;
+    if (!st) { complete = false; continue; }
     newest = Math.max(newest, st.mtimeMs);
-    if (st.isDirectory()) for (const name of list(p, ignored)) if (!IDLE_SKIP.has(name)) stack.push(path.join(p, name));
+    if (!st.isDirectory()) continue;
+    const listing = list(p, (name) => ignored(name) || IDLE_SKIP.has(name), left + 1);
+    if (!listing.complete) complete = false;
+    for (const name of listing.names) stack.push(path.join(p, name));
   }
-  return newest;
+  return { newest, complete: complete && !stack.length };
 }
 
 // Expands a DEV_SIZE_DIRS pattern ("records/*", "planner") below root; "*" matches one directory level.
-function expand(root, pattern, ignored) {
+function expand(root, pattern, ignored, names) {
   let current = [root];
   for (const part of pattern.split("/")) {
     const next = [];
     for (const dir of current) {
-      if (part === "*") { for (const name of list(dir, ignored)) if (lstat(path.join(dir, name))?.isDirectory()) next.push(path.join(dir, name)); }
+      if (part === "*") { for (const name of names(dir)) if (lstat(path.join(dir, name))?.isDirectory()) next.push(path.join(dir, name)); }
       else if (!ignored(part) && lstat(path.join(dir, part))?.isDirectory()) next.push(path.join(dir, part));
     }
     current = next;
@@ -165,8 +179,10 @@ function expand(root, pattern, ignored) {
   return current;
 }
 
-// cheap: no size scan and no idle walk (SessionStart). Throws on invalid policy or layout entries.
-export function checkLayout(env = process.env, { cheap = false, now = Date.now() } = {}) {
+// cheap: no size scan and no idle walk (SessionStart). limits: smaller bounds for tests. Throws on invalid policy or
+// layout entries.
+export function checkLayout(env = process.env, { cheap = false, now = Date.now(),
+  limits: { sizeBudget = SIZE_BUDGET, idleBudget = IDLE_BUDGET, listingLimit = LISTING_LIMIT } = {} } = {}) {
   const c = context(env);
   if (!c.conf.valid) throw new Error(`invalid storage policy: ${c.conf.errors.join("; ")}`);
   if (c.conf.layoutErrors.length) throw new Error(`invalid layout: ${c.conf.layoutErrors.join("; ")}`);
@@ -174,6 +190,15 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
   const { roots, ignored: anyIgnored } = layoutRoots(c.conf, c.home);
   if (!roots.some((r) => r.entries.length)) { result.notes.push("no layout in storage.conf; layout check skipped"); return result; }
   const finding = (kind, p, detail) => result.findings.push({ kind, path: p, detail });
+  // What could not be judged is a note, once per text. A path with an ignored name below a root is never printed.
+  const bases = [...roots.map((r) => r.path), c.work].filter(Boolean);
+  const hidden = (p) => bases.some((b) => inside(b, p) && path.relative(b, p).split(path.sep).filter(Boolean).some(anyIgnored));
+  const note = (p, text) => { const line = `${p} ${text}`; if (!hidden(p) && !result.notes.includes(line)) result.notes.push(line); };
+  const names = (dir) => {
+    const listing = list(dir, anyIgnored, listingLimit);
+    if (!listing.complete) note(dir, "is too large or not readable; not all of its entries were checked");
+    return listing.names;
+  };
   const active = roots.filter((r) => {
     if (!r.entries.length) return false;
     let checked = false;
@@ -191,15 +216,20 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
     .map((p) => resolveLink(p, anyIgnored, scopes).target ?? null).filter(Boolean);
   const allow = c.conf.DEV_DOT_ALLOW;
   for (const r of active) {
-    const names = new Set(r.entries.map((e) => e.name));
-    for (const name of list(r.path, anyIgnored)) {
+    const known = new Set(r.entries.map((e) => e.name));
+    for (const name of names(r.path)) {
       // Ignored names were dropped before any metadata was read.
-      if (names.has(name) || name === "README.md" || (name.startsWith(".") && allow.has(name))) continue;
+      if (known.has(name) || name === "README.md" || (name.startsWith(".") && allow.has(name))) continue;
       const p = path.join(r.path, name), st = lstat(p);
       if (!st) continue;
       if (st.isSymbolicLink()) {
         const resolved = resolveLink(p, anyIgnored, scopes);
         if (resolved.ignored) continue;
+        // A link to the external volume cannot be judged while the volume is away; it works again after mounting.
+        if (resolved.path && !c.mounted && c.conf.mountPoint && inside(c.conf.mountPoint, resolved.path)) {
+          if (!resolved.rest.some(anyIgnored)) note(p, "points to a volume that is not mounted; not checked");
+          continue;
+        }
         const target = resolved.target ?? null;
         if (target && declared.some((d) => inside(d, target))) result.info.push({ kind: "compat-link", path: p, detail: `links to ${target}` });
         else finding("unknown-entry", p, target ? `symlink to ${target}` : "broken symlink");
@@ -225,12 +255,12 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
     // Git repositories belong in the repository folders. Scratch and rebuild folders are not searched.
     const repoDirs = new Set(c.conf.devRepoDirs);
     const skip = new Set(mac.entries.filter((e) => e.class !== "keep").map((e) => e.name));
-    for (const name of list(mac.path, anyIgnored)) {
+    for (const name of names(mac.path)) {
       if (repoDirs.has(name) || skip.has(name)) continue;
       const p = path.join(mac.path, name);
       if (!lstat(p)?.isDirectory()) continue;
       if (hasGit(p)) { finding("stray-repo", p, "Git repository outside the repository folders"); continue; }
-      for (const child of list(p, anyIgnored)) {
+      for (const child of names(p)) {
         const q = path.join(p, child);
         if (lstat(q)?.isDirectory() && hasGit(q)) finding("stray-repo", q, "Git repository outside the repository folders");
       }
@@ -238,29 +268,33 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
   }
   if (cheap) return result;
   if (mac && c.conf.devSizeDirs.length) {
-    const budget = { left: SIZE_BUDGET };
-    for (const dir of c.conf.devSizeDirs.flatMap((pattern) => expand(mac.path, pattern, anyIgnored))) {
-      for (const name of list(dir, anyIgnored)) {
+    const budget = { left: sizeBudget };
+    for (const dir of c.conf.devSizeDirs.flatMap((pattern) => expand(mac.path, pattern, anyIgnored, names))) {
+      for (const name of names(dir)) {
         const p = path.join(dir, name), st = lstat(p);
         if (!st || st.isSymbolicLink()) continue;
-        const bytes = boundedSize(p, SIZE_LIMIT, budget, anyIgnored);
-        if (bytes === null) break;
-        if (bytes > SIZE_LIMIT) finding("oversize", p, `over ${SIZE_LIMIT / 1024 / 1024} MB; move it to the external drive under the same path`);
+        const size = boundedSize(p, SIZE_LIMIT, budget, anyIgnored);
+        if (size === null) break;
+        if (size.bytes > SIZE_LIMIT) finding("oversize", p, `over ${SIZE_LIMIT / 1024 / 1024} MB; move it to the external drive under the same path`);
+        else if (!size.complete) note(p, "is not fully readable; its size was not fully checked");
       }
-      if (budget.left <= 0) { result.notes.push(`size scan stopped after ${SIZE_BUDGET} entries`); break; }
+      if (budget.left <= 0) { result.notes.push(`size scan stopped after ${sizeBudget} entries`); break; }
     }
   }
   if (!c.work) result.notes.push("no usable work root; idle-work checks skipped");
   for (const kind of c.work ? ["worktrees", "jobs"] : []) {
     const base = path.join(c.work, kind);
     if (!lstat(base)?.isDirectory()) continue;
-    for (const group of list(base, anyIgnored)) {
+    for (const group of names(base)) {
       if (!lstat(path.join(base, group))?.isDirectory()) continue;
-      for (const task of list(path.join(base, group), anyIgnored)) {
+      for (const task of names(path.join(base, group))) {
         const p = path.join(base, group, task);
         if (!lstat(p)?.isDirectory()) continue;
-        const idle = Math.floor((now - boundedNewest(p, anyIgnored)) / DAY);
-        if (idle > IDLE_DAYS) finding("idle-work", p, `idle ${idle} days`);
+        const { newest, complete } = boundedNewest(p, anyIgnored, idleBudget);
+        const idle = Math.floor((now - newest) / DAY);
+        if (idle <= IDLE_DAYS) continue;
+        if (complete) finding("idle-work", p, `idle ${idle} days`);
+        else note(p, "is too large or not fully readable; idle time not judged");
       }
     }
   }

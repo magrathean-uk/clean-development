@@ -3,7 +3,7 @@ name: Source checks
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', '[0-9]+.[0-9]+.[0-9]+']
   pull_request:
   workflow_dispatch:
 
@@ -44,3 +44,18 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             zsh test/env-modes.sh "$CLEAN_DEV_TEST_DIR/env"
           fi
+
+  # One result for the whole matrix, so that a branch rule can require every platform through a single check.
+  all-checks:
+    name: all-checks
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require success on every platform
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "test: $TEST_RESULT"
+          [ "$TEST_RESULT" = success ]

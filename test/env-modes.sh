@@ -105,6 +105,31 @@ for sh in zsh bash; do
   ok R.$sh.blocked "$(z DEV_STORAGE_VOLUME_TEST=absent TMPDIR="$DEF" $run 'set -e; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$([ -d "$npm_config_cache" ] && printf directory || printf blocked)"' 2>/dev/null)" '1|blocked'
   rm "$INT/deps/npm"
   ok R.$sh.retry "$(z DEV_STORAGE_VOLUME_TEST=absent TMPDIR="$DEF" $run '[ -d "$npm_config_cache" ] && printf directory' 2>/dev/null)" directory
+  # An agent scratch folder that cannot be created leaves TMPDIR as it was, also under set -e.
+  mkdir -p "$INT/scratch"
+  : > "$INT/scratch/$KEY"
+  ok R.$sh.blockedscratch "$(z DEV_STORAGE_VOLUME_TEST=absent CLAUDE_CODE_SESSION_ID=$SID TMPDIR="$sim" $run 'unset DEV_ENV_LOADED; set -e; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$TMPDIR"' 2>/dev/null)" "1|$sim"
+  rm "$INT/scratch/$KEY"
+  # A private file whose last command fails does not end a set -e shell.
+  printf '%s\n' 'export PRIVATE_RAN=1' '[ -d "$HOME/missing" ] && export PRIVATE_DIR="$HOME/missing"' > "$H/dev/machine/env.private.zsh"
+  ok R.$sh.privatefails "$(z $run 'unset DEV_ENV_LOADED PRIVATE_RAN; set -e; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$PRIVATE_RAN"' 2>/dev/null)" '1|1'
+  [[ $sh == zsh ]] && ok R.zsh.privatefails-option "$(z /bin/zsh -f -e -c '. "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$PRIVATE_RAN"' 2>/dev/null)" '1|1'
+  rm "$H/dev/machine/env.private.zsh"
+  # The policy key names belong to the host: its values come back, and what the private file changes or unsets stays so.
+  if [[ $sh == zsh ]]; then bare=(/bin/zsh -f -c); else bare=(/bin/bash -c); fi
+  ok R.$sh.hostnames "$(z MODELS_ROOT=/data/models LAB_ROOT=/data/lab $bare '. "$HOME/dev/machine/env.zsh"; printf "%s|%s|%s|%s|%s" "$LAB_ROOT" "$(printenv MODELS_ROOT)" "$DEVLAB" "$DEVMODELS" "${EXTERNAL_ROOT-unset}"' 2>/dev/null)" "/data/lab|/data/models|$V/dev/lab|$V/models|unset"
+  printf '%s\n' 'export LAB_ROOT=/private/lab' 'unset DEV_IGNORE' > "$H/dev/machine/env.private.zsh"
+  ok R.$sh.hostnames-private "$(z DEV_IGNORE=foo LAB_ROOT=/data/lab MODELS_ROOT=/data/models $bare '. "$HOME/dev/machine/env.zsh"; printf "%s|%s|%s" "$LAB_ROOT" "${DEV_IGNORE-unset}" "$MODELS_ROOT"' 2>/dev/null)" "/private/lab|unset|/data/models"
+  rm "$H/dev/machine/env.private.zsh"
+  # A readonly policy name of the host ends no shell, whatever its options; Bash in POSIX mode is what sh runs on macOS.
+  for opt in -c -ec -uc ${${(M)sh:#bash}:+--posix\ -c}; do
+    ok "R.$sh.readonly $opt" "$(z ${bare[1]} ${${(M)sh:#zsh}:+-f} ${=opt} 'readonly DEV_IGNORE=5; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_IGNORE" "$DEV_ENV_LOADED"' 2>/dev/null)" '5|1'
+  done
+  # A shell that sources the file again after a policy edit gets the new lab and model folders.
+  cp "$H/dev/machine/storage.conf" "$sim/storage.conf.reload.bak"
+  sed -e "s#^LAB_ROOT=.*#LAB_ROOT=$V/dev/lab2#" -e "s#^MODELS_ROOT=.*#MODELS_ROOT=$V/models2#" "$sim/storage.conf.reload.bak" > "$sim/storage.conf.reload"
+  ok R.$sh.policyreload "$(z CHANGED="$sim/storage.conf.reload" $run '. "$HOME/dev/machine/env.zsh"; printf "%s|%s|" "$DEVLAB" "$DEVMODELS"; cp "$CHANGED" "$HOME/dev/machine/storage.conf"; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEVLAB" "$DEVMODELS"' 2>/dev/null)" "$V/dev/lab|$V/models|$V/dev/lab2|$V/models2"
+  cp "$sim/storage.conf.reload.bak" "$H/dev/machine/storage.conf"
 done
 # Terminal TMPDIR unset or empty is repaired to the macOS default in both modes and shells.
 for mode in present absent; do
@@ -241,6 +266,24 @@ fi
 #   root that has the .fseventsd folder macOS keeps on mounted writable volumes; zsh still compares devices.
 ok U.strictzsh "$(get CLEAN_DEV_MODE DEV_STORAGE_VOLUME_TEST=strict)" internal
 ok U.strictsession "$(get TMPDIR CLAUDE_CODE_SESSION_ID=$SID DEV_STORAGE_VOLUME_TEST=strict)" "$INT/scratch/$KEY/tmp"
+# The zsh device check with simulated devices: devmode PARENT MOUNT CACHE gives the device of the mount point's parent,
+#   the mount point and the cache. zsh runs a function before the builtin of the same name, so env.zsh calls this zstat.
+devmode() {
+  z DEV_STORAGE_VOLUME_TEST=strict /bin/zsh -f -c '
+    vol="$1"; cache="$2"; devs=("${@:3}")
+    zstat() {
+      case "$3 $5" in
+        "+device ${vol%/*}") set -A "$2" $devs[1] ;;
+        "+device $vol") set -A "$2" $devs[2] ;;
+        "+device $cache") set -A "$2" $devs[3] ;;
+        *) return 1 ;;
+      esac
+    }
+    . "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' fixture "$V" "$EXT" "$@" 2>/dev/null
+}
+ok U.device-mounted "$(devmode 1 2 2)" external
+ok U.device-stale "$(devmode 1 1 1)" internal
+ok U.device-cache-elsewhere "$(devmode 1 2 3)" internal
 bmode() { z "$@" /bin/bash -c '. "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' 2>/dev/null; }
 ok U.strictbash "$(bmode DEV_STORAGE_VOLUME_TEST=strict)" internal
 mkdir "$V/.fseventsd"

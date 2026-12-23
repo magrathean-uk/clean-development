@@ -1,4 +1,4 @@
-# Clean Development 2026.12.0 environment routing for macOS.
+# Clean Development 2026.12.1 environment routing for macOS.
 # Loaded by EVERY zsh through ~/.zshenv (interactive or not, login or not; agent tool shells included), again at the end
 # of ~/.zprofile (path_helper reorders PATH in login shells), and sourced by bash 3.2 scripts.
 # Known limit: bash has no fork-free device check, so a stale mount directory on its parent's device that holds a real
@@ -44,15 +44,36 @@
 
 export DEV="$HOME/dev"
 export DEVMACHINE="$DEV/machine"
-export CLEAN_DEV_VERSION=2026.12.0
+export CLEAN_DEV_VERSION=2026.12.1
 
 # ---- storage.conf (defaults first; the file may override every key) -------------------------------------------
 # The accepted key set matches the runtime's reader, so one file stays valid for both. Only the path keys route here;
 # the other keys are validated and ignored (keys the sample no longer carries stay accepted for existing files).
-unset STORAGE_CONF_VERSION EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
-  DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
-  SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
-  DEV_EXTERNAL DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS
+# The keys are ordinary names that the host may use itself, so its values are kept here and put back at the end.
+# __cd_host save: keep the host's values and empty the names. mark: note the policy values before env.private.zsh runs.
+#   restore: a name env.private.zsh changed or unset stays as it left it, a host value returns (assigning, never
+#   unsetting, keeps its export attribute) and every other name is unset. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported.
+#   "read" empties a name because a refused assignment to a readonly one ends a POSIX-mode Bash. Known limit: a zsh
+#   array with one of these names returns as one string.
+__cd_host() {
+  for __cd_k in EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
+    DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
+    SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
+    DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS; do
+    case "$1" in
+      save) eval "__cd_had_$__cd_k=\${$__cd_k+1}; __cd_own_$__cd_k=\${$__cd_k-}; read -r $__cd_k </dev/null" || : ;;
+      mark) eval "__cd_pol_$__cd_k=\${$__cd_k-}" ;;
+      restore)
+        eval "__cd_cur=\${$__cd_k-}; __cd_v=\$__cd_pol_$__cd_k; __cd_rest=\$__cd_had_$__cd_k; __cd_name=\${$__cd_k+1}"
+        if [ -z "$__cd_name" ] || [ "$__cd_cur" != "$__cd_v" ]; then :
+        elif [ -n "$__cd_rest" ]; then eval "[ \"\$__cd_cur\" = \"\$__cd_own_$__cd_k\" ] || $__cd_k=\$__cd_own_$__cd_k"
+        else unset "$__cd_k"; fi
+        unset "__cd_had_$__cd_k" "__cd_own_$__cd_k" "__cd_pol_$__cd_k" ;;
+    esac
+  done
+}
+__cd_host save
+unset STORAGE_CONF_VERSION DEV_EXTERNAL
 EXTERNAL_VOLUME=External
 EXTERNAL_ROOT=/Volumes/External/dev
 EXTERNAL_CACHE=/Volumes/External/dev/cache
@@ -186,7 +207,7 @@ done
 case "$INTERNAL_ROOT/" in "$EXTERNAL_CACHE/"*) __cd_conf_ok=0 ;; esac
 case "$EXTERNAL_CACHE/" in "$INTERNAL_ROOT/"*) __cd_conf_ok=0 ;; esac
 if [ "$__cd_conf_ok" != 1 ]; then
-  case $- in *i*) printf 'env.zsh: storage.conf is invalid (paths must be absolute, EXTERNAL_ROOT under /Volumes/%s); external storage disabled\n' "$EXTERNAL_VOLUME" >&2 ;; esac
+  case $- in *i*) printf 'env.zsh: storage.conf is invalid; external storage disabled. For the cause, run: clean-development report --check\n' >&2 ;; esac
   INTERNAL_ROOT="$DEVMACHINE/cache"
   case "$DEV_EXTERNAL" in /*) ;; *) DEV_EXTERNAL="/Volumes/$EXTERNAL_VOLUME/dev" ;; esac
 fi
@@ -335,7 +356,7 @@ if [ -n "$__cd_key" ]; then
   export CLEAN_DEV_SCRATCH CLEAN_DEV_BUILDS
   __cd_ensure_dir "$CLEAN_DEV_BUILDS"
   if [ ! -d "$CLEAN_DEV_SCRATCH/tmp" ] && [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ]; then
-    (umask 077; mkdir -p "$CLEAN_DEV_SCRATCH/tmp") 2>/dev/null
+    (umask 077; mkdir -p "$CLEAN_DEV_SCRATCH/tmp") 2>/dev/null || :
   fi
   if [ -d "$CLEAN_DEV_SCRATCH/tmp" ] || [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ]; then
     TMPDIR="$CLEAN_DEV_SCRATCH/tmp"; export TMPDIR
@@ -364,10 +385,11 @@ fi
 __cd_route CLEAN_DEVELOPMENT_ROOT "$__cd_root"
 __cd_route CLEAN_DEVELOPMENT_CACHE_ROOT "$__cd_root/deps"
 __cd_route CLEAN_DEVELOPMENT_BUILD_ROOT "$__cd_root/builds"
-__cd_route DEVDRIVE "/Volumes/$EXTERNAL_VOLUME/dev"
-__cd_route DEV_CACHE_VOLUME "/Volumes/$EXTERNAL_VOLUME"
-__cd_route DEVLAB "$LAB_ROOT"
-__cd_route DEVMODELS "$MODELS_ROOT"
+# These four are policy paths, not cache routes: they follow storage.conf on every source, whatever the stamp says.
+export DEVDRIVE="/Volumes/$EXTERNAL_VOLUME/dev"
+export DEV_CACHE_VOLUME="/Volumes/$EXTERNAL_VOLUME"
+export DEVLAB="$LAB_ROOT"
+export DEVMODELS="$MODELS_ROOT"
 __cd_route DEVLIBRARY "$__cd_root/deps/library"
 __cd_route XCODE_DERIVED_DATA_PATH "$__cd_root/builds/DerivedData"
 __cd_route SWIFTPM_SHARED_CACHE "$__cd_root/deps/swiftpm"
@@ -417,16 +439,18 @@ __cd_path_front "$DEVMACHINE/bin"
 export PATH
 
 # Optional host-specific settings are trusted shell code. Inspection mode must remain read-only and side-effect free.
-if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then . "$DEVMACHINE/env.private.zsh"; fi
+__cd_host mark
+# "|| :" keeps a last line such as "[ -d DIR ] && export X=DIR" from ending a shell that runs with set -e. Known limit:
+#   Bash 3.2 still ends such a shell when a plain command inside the file fails.
+if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then . "$DEVMACHINE/env.private.zsh" || :; fi
 
-unset -f __cd_ensure_dir __cd_route __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad __cd_plain __cd_wdir __cd_pickwork
+# The policy values end here; the names go back to the host.
+unset STORAGE_CONF_VERSION
+__cd_host restore
+unset -f __cd_host __cd_ensure_dir __cd_route __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad __cd_plain __cd_wdir __cd_pickwork
 unset __cd_conf_ok __cd_p __cd_id __cd_idbad __cd_h __cd_key __cd_pre __cd_tail __cd_mode __cd_root __cd_mp __cd_dm __cd_dp __cd_dc \
   __cd_stamp __cd_keep __cd_cur __cd_fix_tmp __cd_defined __cd_line __cd_k __cd_v __cd_expand __cd_rest __cd_result __cd_name __cd_repl __cd_cache __cd_work __cd_lab_parent \
   __cd_lay __cd_ln __cd_lr __cd_lc __cd_lv __cd_lw __cd_lb __cd_item __cd_newwork __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
-unset STORAGE_CONF_VERSION EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
-  DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
-  SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
-  DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS
 
 # Marker: this file ran to the end in this process (not fed to launchd).
 export DEV_ENV_LOADED=1

@@ -13,7 +13,8 @@ try:
     original = json.loads(target.read_bytes()) if target.exists() else {}
     fragment = json.loads((source / f"fragments/{harness}-hooks.json").read_bytes())
     document, _ = merger.merge_document(original, fragment)
-    if harness == "codex" and document != original and merger.positional_preferences(target.with_name("config.toml"), target):
+    if harness == "codex" and document != original and merger.positional_preferences(
+            target.with_name("config.toml"), target, merger.moved_positions(original, document)):
         raise ValueError("Codex positional disablement/preferences exist; review/remap them explicitly before changing hooks.json")
     print(json.dumps(document, indent=2))
 except (OSError, ValueError) as error:
