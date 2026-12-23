@@ -1,6 +1,6 @@
 {
   "name": "clean-development",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "private": true,
   "description": "Storage routing, a read-only report and approved, Trash-only cleanup for macOS development workstations.",
   "type": "module",

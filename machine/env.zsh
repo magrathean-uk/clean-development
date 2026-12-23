@@ -1,4 +1,4 @@
-# Clean Development 2026.12.1 environment routing for macOS.
+# Clean Development 2026.12.2 environment routing for macOS.
 # Loaded by EVERY zsh through ~/.zshenv (interactive or not, login or not; agent tool shells included) and sourced by
 # bash 3.2 scripts. macOS path_helper reorders PATH in login shells, so the last line of ~/.zprofile puts it right again
 # without the rest of the work: DEV_ENV_PATH_ONLY=1; . "$HOME/dev/machine/env.zsh"
@@ -61,7 +61,7 @@ fi
 
 export DEV="$HOME/dev"
 export DEVMACHINE="$DEV/machine"
-export CLEAN_DEV_VERSION=2026.12.1
+export CLEAN_DEV_VERSION=2026.12.2
 
 # ---- storage.conf (defaults first; the file may override every key) -------------------------------------------
 # The accepted key set matches the runtime's reader, so one file stays valid for both. Only the path keys route here;

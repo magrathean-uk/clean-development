@@ -1,6 +1,7 @@
 // Read-only release consistency check; also works in the standalone clean-development subtree.
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "../runtime/lib/conf.mjs";
 
@@ -29,6 +30,20 @@ for (const p of ["install.sh", "runtime/bin/clean-development", "runtime/lib/lau
   if (!stated.length) errors.push(`${p}: no check for the minimum Node.js version found`);
   for (const [found, major, same, minor] of stated)
     if (`${major}.${minor}` !== minimum || (same && same !== major)) errors.push(`${p}: package.json asks for Node.js ${minimum}, this file says: ${found}`);
+}
+// The installer refuses other bytes under a version that is installed already, so once a version has its tag these files
+// must stay as they are there. Without Git or the tag there is nothing to compare, and a repository that only contains this
+// package has tags of its own.
+const RELEASED = ["runtime", "installer.mjs", "install-lock.mjs"];
+const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+const git = (...args) => spawnSync("git", ["--no-optional-locks", "-C", root, ...args], { env: gitEnv, encoding: "utf8" });
+const prefix = git("rev-parse", "--show-prefix");
+if (prefix.status === 0 && !prefix.stdout.trim()) for (const tag of [VERSION, `v${VERSION}`]) {
+  if (git("rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`).status !== 0) continue;
+  const changed = git("diff", "--name-only", `refs/tags/${tag}`, "--", ...RELEASED), added = git("ls-files", "--others", "--exclude-standard", "--", ...RELEASED);
+  if (changed.status !== 0 || added.status !== 0) errors.push(`cannot compare with the tag ${tag}: ${(changed.stderr || added.stderr).trim()}`);
+  const files = [...new Set((changed.stdout + added.stdout).split("\n").filter(Boolean))];
+  if (files.length) errors.push(`changed since the tag ${tag}, so this needs a new version: ${files.join(", ")}`);
 }
 if (errors.length) { console.error(errors.join("\n")); process.exitCode = 1; }
 else console.log(`release ${VERSION}: runtime, environment, manifests, skill, hook fragments and minimum Node.js version agree`);

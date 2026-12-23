@@ -425,8 +425,8 @@ test("a source runtime holding .DS_Store files installs a release that carries n
   assert.equal(treeDigest(r.runtime), r.digest);
 });
 
-// An install holding the previous release (same version, older bytes) must accept and activate this one. Changing
-// runtime or installer bytes without a version bump fails here with "already installed with other contents".
+// An install that holds an older release must accept and activate this one. The older one is a stand-in made from the
+// current files, so this cannot notice a change without a new version: scripts/check-release.mjs compares with the tag.
 test("an install holding the 1.1.0 release accepts and activates the current release", () => {
   const s = sim({ mounted: false }), previous = "1.1.0", old = path.join(s.root, "previous-package");
   assert.notEqual(VERSION, previous, "the current release must not reuse the previous release's version");

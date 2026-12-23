@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { treeDigest } from "../runtime/lib/release.mjs";
-import { sim, mk } from "./helpers.mjs";
+import { VERSION } from "../runtime/lib/conf.mjs";
+import { NO_MAINTENANCE, mk, plugin, sim } from "./helpers.mjs";
 
 test("release digest is identical for trees created under umask 022 and 077", () => {
   const s = sim({ mounted: false }), masks = [0o022, 0o077];
@@ -78,4 +79,47 @@ test("release digest ignores a .DS_Store that is not a regular file, but still r
   assert.equal(treeDigest(root), before);
   fs.symlinkSync(path.join(root, "data"), path.join(root, "link"));
   assert.throws(() => treeDigest(root), /symlink/);
+});
+
+test("the release check refuses runtime or installer bytes that differ from the tag of the version", () => {
+  const s = sim({ mounted: false }), root = path.join(s.root, "package");
+  const files = ["runtime", "machine", "fragments", "skills", "scripts", ".claude-plugin", ".codex-plugin", "package.json", "plugin.json",
+    "install.sh", "installer.mjs", "install-lock.mjs"];
+  for (const name of files) fs.cpSync(path.join(plugin, name), path.join(root, name), { recursive: true });
+  const git = (...args) => {
+    const r = spawnSync("git", [...NO_MAINTENANCE, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+      "-c", "tag.gpgsign=false", "-C", root, ...args], { env: s.env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  const check = () => spawnSync(process.execPath, [path.join(root, "scripts/check-release.mjs")], { env: s.env, encoding: "utf8", timeout: 30000 });
+  const passes = (why) => { const r = check(); assert.equal(r.status, 0, `${why}: ${r.stderr}`); assert.equal(r.stderr, ""); };
+  const refuses = (tag, file) => {
+    const r = check();
+    assert.equal(r.status, 1, file);
+    assert.equal(r.stderr, `changed since the tag ${tag}, so this needs a new version: ${file}\n`);
+  };
+  passes("no Git");
+  git("init", "-q"); git("add", "."); git("commit", "-qm", "release");
+  const module = path.join(root, "runtime/lib/format.mjs"), original = fs.readFileSync(module);
+  fs.appendFileSync(module, "// later\n");
+  passes("no tag");
+  fs.writeFileSync(module, original);
+  for (const tag of [VERSION, `v${VERSION}`]) {
+    git("tag", tag);
+    passes("as tagged");
+    for (const name of ["runtime/lib/format.mjs", "installer.mjs", "install-lock.mjs"]) {
+      const file = path.join(root, name), bytes = fs.readFileSync(file);
+      fs.appendFileSync(file, "// later\n");
+      refuses(tag, name);
+      fs.writeFileSync(file, bytes);
+    }
+    const added = mk(path.join(root, "runtime/lib/added.mjs"), "");
+    refuses(tag, "runtime/lib/added.mjs"); // the installer would copy it too
+    fs.unlinkSync(added);
+    mk(path.join(root, "docs/later.md")); passes("a file outside the release");
+    // A committed change counts as well.
+    fs.appendFileSync(module, "// later\n"); git("commit", "-qam", "later"); refuses(tag, "runtime/lib/format.mjs");
+    fs.writeFileSync(module, original); git("commit", "-qam", "back");
+    git("tag", "-d", tag);
+  }
 });
