@@ -27,11 +27,12 @@ git clone https://github.com/magrathean-uk/clean-development.git
 cd clean-development
 ```
 
-Edit `machine/storage.conf` before you install. The sample looks for an external volume called `External`: set `EXTERNAL_VOLUME`, `EXTERNAL_ROOT`, `LAB_ROOT` and `MODELS_ROOT` to match your drive. When the drive is absent, everything goes to the internal root. After the install, `~/dev/machine/storage.conf` is the file to edit.
+Edit `machine/storage.conf` before you install. The sample looks for an external volume called `External`: set `EXTERNAL_VOLUME`, `EXTERNAL_ROOT`, `LAB_ROOT` and `MODELS_ROOT` to match your drive. When the drive is absent, caches, builds and agent scratch go to the internal root; `LAB_ROOT` and `MODELS_ROOT` stay as you set them. After the install, `~/dev/machine/storage.conf` is the file to edit.
 
 ```sh
 ./install.sh --dry-run --config   # preview
 ./install.sh --config             # install the runtime and environment files
+"$HOME/dev/machine/bin/clean-development" version
 ```
 
 Caches that exist already are not moved, so the first builds and downloads start empty; see [before you install](docs/usage.md#before-you-install).
@@ -42,10 +43,9 @@ Add this line to the startup file your shell loads (`~/.zshenv` for zsh, `~/.bas
 [ -r "$HOME/dev/machine/env.zsh" ] && . "$HOME/dev/machine/env.zsh"
 ```
 
-Open a new shell, which now has the command on its `PATH`, and check the result:
+Open a new shell, which now finds the command without its full path, and check the routing:
 
 ```sh
-clean-development version
 clean-development report --check
 ```
 
