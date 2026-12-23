@@ -241,6 +241,24 @@ fi
 #   root that has the .fseventsd folder macOS keeps on mounted writable volumes; zsh still compares devices.
 ok U.strictzsh "$(get CLEAN_DEV_MODE DEV_STORAGE_VOLUME_TEST=strict)" internal
 ok U.strictsession "$(get TMPDIR CLAUDE_CODE_SESSION_ID=$SID DEV_STORAGE_VOLUME_TEST=strict)" "$INT/scratch/$KEY/tmp"
+# The zsh device check with simulated devices: devmode PARENT MOUNT CACHE gives the device of the mount point's parent,
+#   the mount point and the cache. zsh runs a function before the builtin of the same name, so env.zsh calls this zstat.
+devmode() {
+  z DEV_STORAGE_VOLUME_TEST=strict /bin/zsh -f -c '
+    vol="$1"; cache="$2"; devs=("${@:3}")
+    zstat() {
+      case "$3 $5" in
+        "+device ${vol%/*}") set -A "$2" $devs[1] ;;
+        "+device $vol") set -A "$2" $devs[2] ;;
+        "+device $cache") set -A "$2" $devs[3] ;;
+        *) return 1 ;;
+      esac
+    }
+    . "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' fixture "$V" "$EXT" "$@" 2>/dev/null
+}
+ok U.device-mounted "$(devmode 1 2 2)" external
+ok U.device-stale "$(devmode 1 1 1)" internal
+ok U.device-cache-elsewhere "$(devmode 1 2 3)" internal
 bmode() { z "$@" /bin/bash -c '. "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' 2>/dev/null; }
 ok U.strictbash "$(bmode DEV_STORAGE_VOLUME_TEST=strict)" internal
 mkdir "$V/.fseventsd"
