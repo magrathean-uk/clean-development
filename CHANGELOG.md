@@ -23,7 +23,7 @@ Report and layout check:
 
 Shell and installer:
 
-- `env.zsh` no longer ends a `set -e` shell when the last command of `env.private.zsh` fails or the scratch folder cannot be created, and gives the policy key names back to a shell that uses them itself.
+- `env.zsh` no longer ends a `set -e` shell when the last command of `env.private.zsh` fails or the scratch folder cannot be created, and gives the policy key names back to a shell that uses them itself. Its warning about an invalid `storage.conf` names the command that shows the cause.
 - An upgrade leaves files alone that it does not change, so a later settings edit no longer blocks a rollback. The installer also tries the Python on `PATH`, names the symbolic link that makes it refuse, and flushes its lock to disk before publishing it.
 
 Documents: the skill asks for approval before every apply; the README and the guides cover naming the drive, which tools move by themselves and what to expect before the first install.
