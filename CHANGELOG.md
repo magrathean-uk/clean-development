@@ -6,7 +6,7 @@ Behaviour changes to know before you upgrade:
 
 - `report --check` exits 1 in a shell that has not loaded `env.zsh`, and when the drive is attached but its cache folder cannot be used. A drive that is away still passes. In internal mode the report gives the reason, in the text and as an optional `reason` field in the JSON.
 - `install.sh --rollback` refuses an install below a later one that is still committed or unfinished, and names it.
-- A lane command that starts with a hyphen is invalid.
+- A lane command that starts with a hyphen or a plus sign is invalid.
 - `DEVDRIVE`, `DEV_CACHE_VOLUME`, `DEVLAB` and `DEVMODELS` always follow `storage.conf`; a value set by a parent shell no longer survives.
 - The hook merge refuses when removing an old Stop or SessionEnd entry would move another Codex hook away from its stored trust.
 
@@ -24,7 +24,7 @@ Report and layout check:
 Shell and installer:
 
 - `env.zsh` no longer ends a `set -e` shell when the last command of `env.private.zsh` fails or the scratch folder cannot be created, and gives the policy key names back to a shell that uses them itself. Its warning about an invalid `storage.conf` names the command that shows the cause.
-- An upgrade leaves files alone that it does not change, so a later settings edit no longer blocks a rollback. The installer also tries the Python on `PATH`, names the symbolic link that makes it refuse, and flushes its lock to disk before publishing it.
+- An upgrade leaves files alone that it does not change, so a later settings edit no longer blocks a rollback. The installer also tries the Python on `PATH`, names the symbolic link that makes it refuse, and flushes its lock to disk before publishing it. An install whose backups are missing or whose target folder became a link can be ended with `--recover ID --accept-current`.
 
 Documents: the skill asks for approval before every apply; the README and the guides cover naming the drive, which tools move by themselves and what to expect before the first install.
 

@@ -53,18 +53,20 @@ export CLEAN_DEV_VERSION=2026.12.1
 # __cd_host save: keep the host's values and empty the names. mark: note the policy values before env.private.zsh runs.
 #   restore: a name env.private.zsh changed or unset stays as it left it, a host value returns (assigning, never
 #   unsetting, keeps its export attribute) and every other name is unset. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported.
+#   "read" empties a name because a refused assignment to a readonly one ends a POSIX-mode Bash. Known limit: a zsh
+#   array with one of these names returns as one string.
 __cd_host() {
   for __cd_k in EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
     DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
     SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
     DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS; do
     case "$1" in
-      save) eval "__cd_had_$__cd_k=\${$__cd_k+1}; __cd_own_$__cd_k=\${$__cd_k-}; $__cd_k=''" ;;
+      save) eval "__cd_had_$__cd_k=\${$__cd_k+1}; __cd_own_$__cd_k=\${$__cd_k-}; read -r $__cd_k </dev/null" || : ;;
       mark) eval "__cd_pol_$__cd_k=\${$__cd_k-}" ;;
       restore)
         eval "__cd_cur=\${$__cd_k-}; __cd_v=\$__cd_pol_$__cd_k; __cd_rest=\$__cd_had_$__cd_k; __cd_name=\${$__cd_k+1}"
         if [ -z "$__cd_name" ] || [ "$__cd_cur" != "$__cd_v" ]; then :
-        elif [ -n "$__cd_rest" ]; then eval "$__cd_k=\$__cd_own_$__cd_k"
+        elif [ -n "$__cd_rest" ]; then eval "[ \"\$__cd_cur\" = \"\$__cd_own_$__cd_k\" ] || $__cd_k=\$__cd_own_$__cd_k"
         else unset "$__cd_k"; fi
         unset "__cd_had_$__cd_k" "__cd_own_$__cd_k" "__cd_pol_$__cd_k" ;;
     esac

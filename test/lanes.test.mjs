@@ -319,7 +319,7 @@ test("schema and runtime agree on cmd and reason at the boundaries", () => {
   const cmds = ["x", " ", "   ", "\t", "a b", " a ", "\u00a0", "\u2028", "a\nb", "a\u0000b", "a\u007fb", "", "😀".repeat(500), "😀".repeat(501), "x".repeat(500), "x".repeat(501), "é".repeat(500),
     "-x", " -x", "--help", "a -x"];
   for (const cmd of cmds) assert.equal(accepts("cmd", cmd), validateLanes({ a: { host: "linux", cmd } }).length === 0, JSON.stringify(cmd).slice(0, 30));
-  for (const cmd of ["-x", " -x", "--help"]) assert.deepEqual(validateLanes({ a: { host: "linux", cmd } }), ["lanes.a: cmd must not start with a hyphen"]);
+  for (const cmd of ["-x", " -x", "--help", "+x", " +x"]) assert.deepEqual(validateLanes({ a: { host: "linux", cmd } }), ["lanes.a: cmd must not start with a hyphen or a plus sign"]);
   assert.deepEqual(validateLanes({ a: { host: "linux", cmd: "a -x" } }), []);
   for (const reason of ["", "r", "😀".repeat(300), "😀".repeat(301), "r".repeat(300), "r".repeat(301), "a\nb"]) {
     assert.equal(accepts("reason", reason), validateLanes({ a: { host: "linux", cmd: "x", reason } }).length === 0, JSON.stringify(reason).slice(0, 30));

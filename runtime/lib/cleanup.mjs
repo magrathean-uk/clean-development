@@ -286,7 +286,7 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
     try {
       if (!plainDirectory(item)) return;
       // No root or aggregate, even if a project claims it or a work root is misconfigured.
-      if (roots.some((root) => inside(item, root) || path.dirname(item) === root)) return;
+      if (roots.some((root) => inside(item, root) || path.dirname(item) === root)) { skip(item, "a cache root or one of its main folders is never moved whole"); return; }
       if (kind !== "c" && roots.some((root) => inside(path.join(root, "deps"), item))) return;
       // Containment on the real path: the item must lie in a cache root or the work root.
       const base = [...roots, ...(work ? [work] : [])].find((root) => inside(root, item));
@@ -395,7 +395,7 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
       const others = claimed.filter((entry) => !sameProject(entry.project)).flatMap((entry) => entry.paths);
       if (mine.length && errors.length) {
         // An unreadable claim file might claim the same folders: list none of this project's.
-        for (const file of unexplained) skipped.push(`skipped: claims of ${scope} (unreadable ${file})`);
+        for (const file of unexplained) note(`skipped: claims of ${hidden(scope) ? "the selected project" : scope} (unreadable ${hidden(file) ? "file in a folder with an ignored name" : file})`);
         if (!unexplained.length) note(`skipped: claims of ${hidden(scope) ? "the selected project" : scope} (the same unreadable paths)`);
       } else for (const dir of mine) {
         if (!roots.some((root) => inside(root, dir))) {
@@ -409,7 +409,7 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
       }
       // A project run never sweeps other owners' builds and scratch.
     } else if (unexplained.length) {
-      for (const file of unexplained) skipped.push(`unknown-owner: skipped (unreadable claim ${file})`);
+      for (const file of unexplained) note(`unknown-owner: skipped (unreadable claim ${hidden(file) ? "in a folder with an ignored name" : file})`);
     }
     // One row per path; nothing that contains a path skipped in this run; no ancestor/descendant pairs.
     const unique = [...new Map(items.map((item) => [item.path, item])).values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);

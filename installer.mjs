@@ -239,14 +239,22 @@ function transactionId(earlier) {
 }
 
 // Recovery touches only intended activation files, only if their current bytes are this transaction's
-// output (or already restored). A concurrent/user edit is a conflict, never overwritten by rollback.
+// output (or already restored). A concurrent/user edit is a conflict, never overwritten by rollback. A file whose folder
+// is no longer safe or whose backup cannot be used is a conflict as well, and the run fails with the reason once the
+// other files are restored. acceptCurrent leaves every such file as it is, so an unfinished install can always be ended.
 export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
   const record = uncommittedRecordPath(journal);
   const allowed = new Set(ownedFiles(env)), conflicts = [], preserved = [];
   const conflict = (file) => (acceptCurrent ? preserved : conflicts).push(file);
+  const problems = [];
+  const unusable = (file, reason) => { conflict(file); if (!acceptCurrent) problems.push(reason); };
   for (const entry of [...journal.files].reverse()) {
     if (!entry.intent || unchangedEntry(entry)) continue;
-    if (!allowed.has(entry.path) || !safeDirectory(homeDir(env), path.dirname(entry.path))) throw new Error("unsafe recovery target");
+    if (!allowed.has(entry.path)) throw new Error(`unsafe recovery target: ${entry.path}`);
+    if (!safeDirectory(homeDir(env), path.dirname(entry.path))) {
+      unusable(entry.path, unsafePath(`unsafe recovery target: ${entry.path}`, homeDir(env), entry.path).message);
+      continue;
+    }
     const st = lstatOrNull(entry.path);
     if (st && (!st.isFile() || st.isSymbolicLink())) { conflict(entry.path); continue; }
     const current = st ? hash(fs.readFileSync(entry.path)) : null;
@@ -255,8 +263,12 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
     if (entry.beforeHash === null) fs.unlinkSync(entry.path);
     else {
       const backup = path.join(dir, "files", String(entry.index));
-      const bytes = fs.readFileSync(backup);
-      if (hash(bytes) !== entry.beforeHash) throw new Error("recovery backup digest mismatch");
+      let bytes = null;
+      try { bytes = fs.readFileSync(backup); } catch { /* missing or unreadable */ }
+      if (!bytes || hash(bytes) !== entry.beforeHash) {
+        unusable(entry.path, `the backup of ${entry.path} is missing or damaged: ${backup}`);
+        continue;
+      }
       writeFileAtomic(entry.path, bytes, entry.beforeMode, { durable: true });
     }
   }
@@ -273,6 +285,7 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
       catch (journalError) { installerLog(env, `rollback record removal failed: ${error.message}; could not update receipt: ${journalError.message}`); }
     }
   }
+  if (problems.length) throw new Error(`${problems.join("; ")}; repair that and run install.sh --recover ${journal.id}, or add --accept-current to leave the named files as they are`);
   return { status: journal.status, conflicts, preserved };
 }
 

@@ -121,6 +121,10 @@ for sh in zsh bash; do
   printf '%s\n' 'export LAB_ROOT=/private/lab' 'unset DEV_IGNORE' > "$H/dev/machine/env.private.zsh"
   ok R.$sh.hostnames-private "$(z DEV_IGNORE=foo LAB_ROOT=/data/lab MODELS_ROOT=/data/models $bare '. "$HOME/dev/machine/env.zsh"; printf "%s|%s|%s" "$LAB_ROOT" "${DEV_IGNORE-unset}" "$MODELS_ROOT"' 2>/dev/null)" "/private/lab|unset|/data/models"
   rm "$H/dev/machine/env.private.zsh"
+  # A readonly policy name of the host ends no shell, whatever its options; Bash in POSIX mode is what sh runs on macOS.
+  for opt in -c -ec -uc ${${(M)sh:#bash}:+--posix\ -c}; do
+    ok "R.$sh.readonly $opt" "$(z ${bare[1]} ${${(M)sh:#zsh}:+-f} ${=opt} 'readonly DEV_IGNORE=5; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_IGNORE" "$DEV_ENV_LOADED"' 2>/dev/null)" '5|1'
+  done
   # A shell that sources the file again after a policy edit gets the new lab and model folders.
   cp "$H/dev/machine/storage.conf" "$sim/storage.conf.reload.bak"
   sed -e "s#^LAB_ROOT=.*#LAB_ROOT=$V/dev/lab2#" -e "s#^MODELS_ROOT=.*#MODELS_ROOT=$V/models2#" "$sim/storage.conf.reload.bak" > "$sim/storage.conf.reload"

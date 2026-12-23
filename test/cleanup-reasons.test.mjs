@@ -189,7 +189,8 @@ test("recent and active items are reported, ignored names are not", () => {
   const result = cleanup(env, { project });
   assert.deepEqual(paths(result), []);
   assert.deepEqual(new Set(result.skipped), new Set([
-    `skipped: ${recent} (changed less than 24 hours ago)`, `skipped: ${active} (in use by this shell)`]));
+    `skipped: ${recent} (changed less than 24 hours ago)`, `skipped: ${active} (in use by this shell)`,
+    `skipped: ${path.join(s.ext, "builds")} (a cache root or one of its main folders is never moved whole)`]));
 });
 
 test("a finished group is offered whole only when every task in it is finished", () => {
@@ -268,6 +269,17 @@ test("claims outside the cache roots are never offered and are explained", () =>
   fs.rmSync(path.join(checkout, "claim-0"));
   const project = declare(s, "app", [folder(path.join(s.home, "hidden-parent", "output"))]);
   assert.deepEqual(cleanup(s.env, { project, now }).skipped, []);
+});
+
+test("an unreadable claim behind a link does not show an ignored name", () => {
+  const s = setup('DEV_IGNORE="secret*"\n'), target = path.join(s.home, "dev", "other", "secret-thing");
+  mk(path.join(target, ".clean-development.json"), "{invalid");
+  const mine = folder(path.join(s.ext, "builds", "mine")), project = declare(s, "mine", [mine]);
+  fs.symlinkSync(target, path.join(s.home, "dev", "source", "alias"));
+  const all = cleanup(s.env, { now: future() }), scoped = cleanup(s.env, { project, now: future() });
+  has(all, "unknown-owner: skipped (unreadable claim in a folder with an ignored name)");
+  has(scoped, `skipped: claims of ${project} (unreadable file in a folder with an ignored name)`);
+  for (const result of [all, scoped]) assert.doesNotMatch(result.skipped.join("\n"), /secret/);
 });
 
 test("another project's overlapping claim protects a folder", (t) => {
