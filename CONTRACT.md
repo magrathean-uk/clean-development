@@ -22,7 +22,7 @@ Usage: clean-development <command>
 
 No arguments, or any help alias anywhere in the arguments, prints usage before validation or policy reads. Unknown commands and unsupported arguments fail, except that the hook form ignores trailing arguments. The hook form remains shipped and is used by the installed shim.
 
-Report inventories both roots, drive free bytes, escaped caches and routing errors. Its check flag checks routing and policy only, with empty drives, roots and caches arrays. All full-report size walks share the `CLEAN_DEV_REPORT_BUDGET_S` deadline. When it expires, the affected paths have `bytes: null` and `error: "incomplete: report time budget reached"`. Completed measurements retain their counts and sizes. A full report with incomplete measurements still exits 0. The budget is cooperative and cannot interrupt a blocked filesystem call.
+Report inventories both roots, drive free bytes, escaped caches and routing errors. Its check flag checks routing and policy only, with empty drives, roots and caches arrays. The check exits 1 when the environment is not loaded in the calling shell (`DEVCACHE` is unset or empty), and when the drive is attached but its cache folder cannot be used. A drive that is away is a normal state. All full-report size walks share the `CLEAN_DEV_REPORT_BUDGET_S` deadline. When it expires, the affected paths have `bytes: null` and `error: "incomplete: report time budget reached"`. Completed measurements retain their counts and sizes. A full report with incomplete measurements still exits 0. The budget is cooperative and cannot interrupt a blocked filesystem call.
 
 Cleanup previews candidate folders. Apply rescans with the same scope and approves only a complete list with the same ID. Skip values are unique positive row numbers within that list, comma-separated and valid only with apply. Worktree candidates must be clean and merged. A scoped worktree must share the target checkout's Git common directory. The primary checkout must either be in the configured repository roots or be the explicitly scoped project. Jobs must carry `.done` and their repository name must have unambiguous ownership. Scoped cleanup can also offer build and dependency folders declared by a valid project configuration and resolving to a configured cache. Git-related checkout declarations are checked for opt-out. Another owner's overlapping claim or unreadable declaration can protect a folder. Unknown-owner cache and scratch folders are ineligible in both modes.
 
@@ -65,7 +65,7 @@ Each row lists all fields of that object. A question mark means the field is pre
 
 | Object | Fields |
 | --- | --- |
-| report | mode, root, drives, roots, routing, caches, homes, errors |
+| report | mode, root, reason?, drives, roots, routing, caches, homes, errors |
 | home | path, harness, version, hook, skill, runningOlder, restartReason |
 | drive | name, path, free |
 | measurement | path, bytes, count?, newest?, error? |
@@ -81,7 +81,7 @@ Each row lists all fields of that object. A question mark means the field is pre
 | layout-root | name, path, checked |
 | layout-finding | kind, path, detail |
 
-Report contains drive objects and measurement objects in roots and caches, routing rows for misrouted variables, and policy error strings. Preview is cleanup's read-only result: items are item objects, skipped holds diagnostics, and id is the 12-hex digest of the ordered list. An incomplete preview (1.1.2) has `incomplete: true`, no items and `id: null`. Item kinds `a`, `b` and `c` mean merged clean worktree, completed job and project claim. Apply returns moved, failed and volume rows; bytes totals successful moves. Refused is the apply refusal object, printed on stderr even with JSON requested. A missing apply ID, argument errors and policy exceptions print text on stderr instead of JSON.
+Report contains drive objects and measurement objects in roots and caches, routing rows for misrouted variables, and policy error strings. Its `reason` is present only in internal mode and says why the external cache is not in use. Preview is cleanup's read-only result: items are item objects, skipped holds diagnostics, and id is the 12-hex digest of the ordered list. An incomplete preview (1.1.2) has `incomplete: true`, no items and `id: null`. Item kinds `a`, `b` and `c` mean merged clean worktree, completed job and project claim. Apply returns moved, failed and volume rows; bytes totals successful moves. Refused is the apply refusal object, printed on stderr even with JSON requested. A missing apply ID, argument errors and policy exceptions print text on stderr instead of JSON.
 
 Layout is the check's result: roots holds layout-root objects (name internal or external, checked false when skipped), findings and info hold layout-finding objects, and notes holds diagnostic strings. Finding kinds are unknown-entry, stray-repo, oversize, idle-work and readme-drift; the info kind is compat-link.
 
