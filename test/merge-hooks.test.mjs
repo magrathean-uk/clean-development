@@ -53,22 +53,98 @@ for (const harness of ["claude", "codex"]) {
   });
 }
 
-// Codex stores trust by position, so removing an old managed entry must not move another hook that has some.
-for (const [name, position, refused] of [
-  ["refuses to move a trusted hook", "stop:1:0", true],
-  ["accepts a move when only the removed entry was trusted", "stop:0:0", false]
+// Codex stores trust and preferences by position. A merge may not move a hook away from its state or onto another's.
+const fragmentOf = (harness) => path.join(plugin, "fragments", `${harness}-hooks.json`);
+const mergeHooks = (s, harness, target, ...flags) =>
+  spawnSync(python, ["-I", "-B", path.join(plugin, "fragments/merge-hooks.py"), ...flags, fragmentOf(harness), target], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
+const managed = (release, action, harness) => ({ type: "command", command: `"$HOME/dev/machine/runtime/clean-development/${release}/bin/cd-hook" ${action} ${harness}` });
+const oldStop = [{ hooks: [managed("0.6.8", "stop", "codex")] }, { hooks: [other("notify")] }];
+const kept = [{ hooks: [other("notify")] }];
+const disabled = (key) => `[hooks.state.${key}]\nenabled = false\n`;
+for (const [name, Stop, config, refusal] of [
+  ["refuses to move a trusted hook", oldStop, (key) => `[hooks.state.${key("stop:1:0")}]\ntrusted_hash = "sha256:x"\n`, /stored positional trust or preferences: stop:1:0/],
+  ["refuses to move a disabled hook", oldStop, (key) => disabled(key("stop:1:0")), /stored positional trust or preferences: stop:1:0/],
+  ["refuses to move a hook to a position that is disabled", oldStop, (key) => disabled(key("stop:0:0")), /stored positional disablement\/preferences: stop:0:0/],
+  ["refuses to move a hook when its state is no table", oldStop, (key) => `[hooks.state]\n${key("stop:1:0")} = 5\n`, /hooks\.state entry stop:1:0/],
+  ["accepts a move when only the removed entry was trusted", oldStop, (key) => `[hooks.state.${key("stop:0:0")}]\ntrusted_hash = "sha256:x"\n`],
+  ["adds its entry beside a disabled hook that stays in place", kept, (key) => disabled(key("stop:0:0"))],
+  ["refuses a change when config.toml cannot be read", kept, () => "not toml = = =\n", /config\.toml: .*positional/]
 ]) test(`codex hook merge ${name}`, () => {
-  const s = sim({ mounted: false }), fragmentFile = path.join(plugin, "fragments/codex-hooks.json");
-  const old = { type: "command", command: '"$HOME/dev/machine/runtime/clean-development/0.6.8/bin/cd-hook" stop codex' };
-  const target = mk(path.join(s.home, ".codex/hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [old] }, { hooks: [other("notify")] }] } }));
-  mk(path.join(s.home, ".codex/config.toml"), `[hooks.state.${JSON.stringify(`${target}:${position}`)}]\ntrusted_hash = "sha256:x"\n`);
+  const s = sim({ mounted: false });
+  const target = mk(path.join(s.home, ".codex/hooks.json"), JSON.stringify({ hooks: { Stop } }));
+  mk(path.join(s.home, ".codex/config.toml"), config((position) => JSON.stringify(`${target}:${position}`)));
   const before = fs.readFileSync(target);
-  const plan = spawnSync(python, ["-I", "-B", path.join(plugin, "scripts/plan-hooks.py"), plugin, "codex", target], { env: s.env, encoding: "utf8", timeout: 15000 });
-  const merge = spawnSync(python, ["-I", "-B", path.join(plugin, "fragments/merge-hooks.py"), fragmentFile, target], { env: s.env, encoding: "utf8", timeout: 15000 });
-  for (const result of [plan, merge]) {
-    assert.equal(result.status, refused ? 1 : 0, result.stderr);
-    if (refused) assert.match(result.stderr, /stored positional trust: stop:1:0/);
+  for (const result of [mergeHooks(s, "codex", target, "--print"), mergeHooks(s, "codex", target)]) {
+    assert.equal(result.status, refusal ? 1 : 0, result.stderr);
+    if (refusal) assert.match(result.stderr, refusal);
   }
-  if (refused) assert.deepEqual(fs.readFileSync(target), before);
-  else assert.deepEqual(JSON.parse(fs.readFileSync(target, "utf8")).hooks.Stop, [{ hooks: [other("notify")] }]);
+  if (refusal) assert.deepEqual(fs.readFileSync(target), before);
+  else assert.deepEqual(JSON.parse(fs.readFileSync(target, "utf8")).hooks.Stop, kept);
+});
+
+test("codex hook merge updates its entry beside a disabled hook, and leaves a current file alone whatever config.toml holds", () => {
+  const s = sim({ mounted: false }), SessionStart = [{ matcher: "startup", hooks: [other("first")] }, { hooks: [managed("0.7.0", "session-start", "codex")] }];
+  const target = mk(path.join(s.home, ".codex/hooks.json"), JSON.stringify({ hooks: { SessionStart } }));
+  const config = mk(path.join(s.home, ".codex/config.toml"), disabled(JSON.stringify(`${target}:session_start:0:0`)));
+  assert.match(mergeHooks(s, "codex", target).stdout, /0 added, 1 updated \(SessionStart\), 0 removed; other handlers keep their position/);
+  const current = fs.readFileSync(target);
+  assert.deepEqual(JSON.parse(current).hooks.SessionStart[0], SessionStart[0]);
+  mk(config, "not toml = = =\n");
+  const again = mergeHooks(s, "codex", target);
+  assert.equal(again.status, 0, again.stderr); assert.match(again.stdout, /: unchanged\n$/);
+  assert.deepEqual(fs.readFileSync(target), current);
+});
+
+test("hook merge previews say what is added, updated and removed, write nothing and match the written file", () => {
+  const s = sim({ mounted: false }), target = path.join(s.home, ".claude/settings.json");
+  const missing = mergeHooks(s, "claude", target, "--print");
+  assert.equal(missing.status, 0, missing.stderr); assert.equal(fs.existsSync(path.dirname(target)), false, "--print needs no folder and makes none");
+  fs.mkdirSync(path.dirname(target));
+  assert.match(mergeHooks(s, "claude", target, "--dry-run").stdout, /preview, nothing written; managed handlers: 1 added \(SessionStart\), 0 updated, 0 removed;/);
+  assert.equal(fs.existsSync(target), false);
+  mk(target, JSON.stringify({ hooks: {
+    SessionStart: [{ hooks: [managed("0.7.0", "session-start", "claude")] }],
+    Stop: [{ hooks: [managed("0.7.0", "stop", "claude"), other("notify")] }], SessionEnd: [{ hooks: [managed("0.7.0", "session-end", "claude")] }]
+  } }));
+  assert.match(mergeHooks(s, "claude", target, "--dry-run").stdout, /0 added, 1 updated \(SessionStart\), 2 removed \(Stop, SessionEnd\); 1 other handler\(s\) change position/);
+  const printed = mergeHooks(s, "claude", target, "--print").stdout;
+  assert.equal(mergeHooks(s, "claude", target).status, 0);
+  assert.equal(fs.readFileSync(target, "utf8"), printed);
+  assert.match(mergeHooks(s, "claude", target, "--dry-run").stdout, /: unchanged\n$/);
+  assert.equal(mergeHooks(s, "claude", target, "--print").stdout, printed);
+});
+
+test("hook merge keeps a user's matcher and timeout on the current entry, even in a shared group", () => {
+  const s = sim({ mounted: false }), current = { ...managed("active", "session-start", "claude"), timeout: 5 };
+  const document = JSON.stringify({ hooks: { SessionStart: [{ matcher: "startup", hooks: [other("shared"), current] }] } });
+  const target = mk(path.join(s.home, ".claude/settings.json"), document), result = mergeHooks(s, "claude", target);
+  assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /unchanged/);
+  assert.equal(fs.readFileSync(target, "utf8"), document);
+});
+
+test("hook merge keeps the characters, indentation, line ends and byte order mark of the file", () => {
+  const s = sim({ mounted: false }), target = path.join(s.home, ".claude/settings.json");
+  mk(target, '\ufeff{\r\n\t"note": "caf\u00e9 \u6771\u4eac \u{1f600}",\r\n\t"odd": "\\ud800",\r\n\t"hooks": null\r\n}\r\n');
+  const result = mergeHooks(s, "claude", target);
+  assert.equal(result.status, 0, result.stderr);
+  const text = fs.readFileSync(target, "utf8");
+  assert.ok(text.startsWith('\ufeff{\r\n\t"note": "caf\u00e9 \u6771\u4eac \u{1f600}",\r\n\t"odd": "\\ud800",\r\n\t"hooks": {\r\n\t\t"SessionStart": [\r\n'), text);
+  assert.doesNotMatch(text, /[^\r]\n/);
+  assert.match(text, /session-start claude/);
+});
+
+test("hook merge names the file and the place that it cannot read", () => {
+  const s = sim({ mounted: false }), target = path.join(s.home, ".claude/settings.json");
+  for (const [text, reason] of [
+    ["", "the file is empty"], ["{", "not valid JSON: "], ["[]", "the top level must be an object"], ['{"hooks":[]}', "hooks must be an object"],
+    ['{"hooks":{"Stop":null}}', "hooks.Stop must be an array"], ['{"hooks":{"Stop":["x"]}}', "hooks.Stop[0] must be an object"],
+    ['{"hooks":{"Stop":[{"hooks":null}]}}', "hooks.Stop[0].hooks must be an array"],
+    ['{"hooks":{"Stop":[{"hooks":[{},"x"]}]}}', "hooks.Stop[0].hooks[1] must be an object"]
+  ]) {
+    mk(target, text);
+    const result = mergeHooks(s, "claude", target);
+    assert.equal(result.status, 1, text);
+    assert.ok(result.stderr.startsWith(`merge-hooks: ${target}: ${reason}`), result.stderr);
+    assert.equal(fs.readFileSync(target, "utf8"), text);
+  }
 });

@@ -6,11 +6,12 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { NO_MAINTENANCE, cli, mk, sim } from "./helpers.mjs";
-import { cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
+import { afterFirstMove } from "./support/cleanup-fixtures.mjs";
+import { candidateBudgetMs, cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
 import { applyCleanup, applyText } from "../runtime/lib/apply.mjs";
 
 // Cleanup passes this process's environment to Git, so it must not name the real home folder.
-Object.assign(process.env, { HOME: sim().home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+process.env.HOME = sim().home;
 
 const future = () => Date.now() + 40 * 86400000;
 const paths = (result) => result.items.map((item) => item.path);
@@ -22,7 +23,13 @@ function setup(policy = "") {
   return s;
 }
 function folder(p) { mk(path.join(p, "nested", "file"), "12345"); return p; }
-function doneJob(s, ...names) { const p = path.join(s.work, "jobs", ...names); mk(path.join(p, "file")); mk(path.join(p, ".done"), ""); return p; }
+// Jobs belong to a known repository, so each group gets a folder in ~/dev/source.
+function doneJob(s, ...names) {
+  fs.mkdirSync(path.join(s.home, "dev", "source", names[0]), { recursive: true });
+  const p = path.join(s.work, "jobs", ...names);
+  mk(path.join(p, "file")); mk(path.join(p, ".done"), "");
+  return p;
+}
 // Declares each target through a link, because a declaration holds only relative paths.
 function declare(s, name, targets, rest = {}) {
   const project = path.join(s.home, "dev", "source", name);
@@ -67,12 +74,6 @@ function withPath(value, fn) {
   process.env.PATH = value;
   try { return fn(); } finally { process.env.PATH = previous; }
 }
-// Runs change once, right after the first manifest line has been synced and before the checks that precede the move.
-function atFirstSync(t, change) {
-  const original = fs.fsyncSync;
-  let changed = false;
-  t.mock.method(fs, "fsyncSync", (fd) => { original(fd); if (!changed) { changed = true; change(); } });
-}
 const has = (result, line) => assert.ok(result.skipped.includes(line), `${line}\nnot in:\n${result.skipped.join("\n")}`);
 
 test("a repeated value option is refused and nothing moves", () => {
@@ -110,6 +111,23 @@ test("control and bidirectional characters in names are visible in text and unch
   assert.doesNotMatch(report, /^(?:2\. |list: )/m);
 });
 
+test("a list ends with its total, its id and the command that approves it; an empty list has no id", () => {
+  const s = setup(), now = future(), project = path.join(s.home, "dev", "source", "it's here");
+  fs.mkdirSync(project, { recursive: true });
+  const empty = cleanupText(cleanup(s.env, { project, now }), { project });
+  assert.match(empty, /^scope: .*\nmode: external\nwork folder: /);
+  assert.match(empty, /\nNo eligible cleanup candidates in this scope\.$/);
+  assert.doesNotMatch(empty, /^(?:list|total): /m);
+  doneJob(s, "it's here", "one"); doneJob(s, "it's here", "two");
+  const list = cleanup(s.env, { project, now }), text = cleanupText(list, { project });
+  assert.match(text, /\ntotal: 2 items, \d[\d.,]* [KM]?i?B; nothing has been moved\nlist: [0-9a-f]{12}\n/);
+  const command = text.match(/clean-development cleanup --apply .*/)[0];
+  assert.match(text, /--skip/);
+  // The shell reads the command back as exactly the arguments that approve this list.
+  const read = spawnSync("/bin/sh", ["-c", `clean() { printf '%s\\n' "$@"; }; clean ${command}`], { encoding: "utf8" });
+  assert.deepEqual(read.stdout.split("\n"), ["clean-development", "cleanup", "--apply", list.id, "--project", project, ""]);
+});
+
 test("each worktree that is not offered has a reason", () => {
   const s = setup(), now = future(), primary = repo(s);
   const clean = worktree(s, primary, "clean"), dirty = worktree(s, primary, "dirty"), ahead = worktree(s, primary, "ahead");
@@ -135,7 +153,7 @@ test("a failed Git call is an error and not an answer", () => {
   withPath(path.join(s.root, "no-git"), () => {
     const result = cleanup(s.env, { now });
     assert.deepEqual(paths(result), []);
-    has(result, `skipped: ${tree} (git status failed: ENOENT)`);
+    has(result, `skipped: ${tree} (git symbolic-ref failed: ENOENT)`);
   });
   for (const command of ["status", "symbolic-ref", "show-ref", "merge-base"]) withGit(s, ` ${command} `, "echo 'fatal: fixture' >&2; exit 128", () => {
     const result = cleanup(s.env, { now });
@@ -146,6 +164,129 @@ test("a failed Git call is an error and not an answer", () => {
     () => has(cleanup(s.env, { now }), `skipped: ${tree} (git status failed: exit 128)`));
 });
 
+test("a clone's own default branch decides what is merged, not the local main", () => {
+  const s = setup(), now = future(), primary = repo(s);
+  const pushed = worktree(s, primary, "pushed"), local = worktree(s, primary, "local");
+  for (const tree of [pushed, local]) git(s, tree, "commit", "-q", "--allow-empty", "-m", path.basename(tree));
+  git(s, primary, "merge", "-q", "--ff-only", "local");
+  git(s, primary, "update-ref", "refs/remotes/origin/main", "pushed");
+  git(s, primary, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const result = cleanup(s.env, { now });
+  assert.deepEqual(paths(result), [pushed]);
+  has(result, `skipped: ${local} (has commits that are not in origin/main; a squash or rebase merge looks like this)`);
+});
+
+test("the caller's GIT_ variables and the repository's file monitor have no say in the preview", (t) => {
+  const s = setup(), now = future(), primary = repo(s), tree = worktree(s, primary, "tree"), ahead = worktree(s, primary, "ahead");
+  git(s, ahead, "commit", "-q", "--allow-empty", "-m", "same files, new commit");
+  const marker = path.join(s.root, "monitor-ran"), monitor = mk(path.join(s.root, "monitor"), `#!/bin/sh\n: > ${JSON.stringify(marker)}\nexit 1\n`);
+  fs.chmodSync(monitor, 0o755);
+  git(s, primary, "config", "core.fsmonitor", monitor);
+  process.env.GIT_DIR = path.join(primary, ".git");
+  t.after(() => { delete process.env.GIT_DIR; });
+  assert.deepEqual(paths(cleanup(s.env, { now })), [tree]);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test("a worktree's reason says whether it has commits of its own and names ignored files", () => {
+  const s = setup(), now = future(), primary = repo(s);
+  mk(path.join(primary, ".gitignore"), "*.local\nnode_modules/\nout\n");
+  mk(path.join(primary, ".clean-development.json"), '{"schemaVersion":2,"buildDirs":["out"],"depDirs":["node_modules"]}');
+  git(s, primary, "add", ".");
+  git(s, primary, "commit", "-qm", "ignore");
+  const reason = (tree) => cleanup(s.env, { now }).items.find((item) => item.path === tree)?.reason;
+  const fresh = worktree(s, primary, "fresh"), merged = worktree(s, primary, "merged");
+  git(s, merged, "commit", "-q", "--allow-empty", "-m", "work");
+  git(s, primary, "merge", "-q", "--ff-only", "merged");
+  mk(path.join(merged, "node_modules", "file")); mk(path.join(merged, "out", "file"));
+  assert.equal(reason(fresh), "clean worktree, no commits of its own");
+  assert.equal(reason(merged), "merged clean worktree", "declared folders need no mention");
+  mk(path.join(merged, "a\nb.local"));
+  assert.equal(reason(merged), "merged clean worktree; ignored files that are not in Git: a\\u000ab.local");
+  for (const name of ["c", "d", "e"]) mk(path.join(merged, `${name}.local`));
+  assert.equal(reason(merged), "merged clean worktree; ignored files that are not in Git: a\\u000ab.local, c.local, d.local and 1 more");
+});
+
+test("a worktree in use is left out: by this process, or by a change that shows only in Git's own files", (t) => {
+  const s = setup(), now = future(), primary = repo(s), tree = worktree(s, primary, "tree"), below = path.join(tree, "folder");
+  mk(path.join(primary, ".git", "info", "exclude"), "folder\n");
+  fs.mkdirSync(below);
+  assert.deepEqual(paths(cleanup(s.env, { now })), [tree]);
+  const directory = process.cwd();
+  t.after(() => process.chdir(directory));
+  process.chdir(below);
+  has(cleanup(s.env, { now }), `skipped: ${tree} (in use by this shell)`);
+  // The folder above a candidate is not inside it.
+  process.chdir(path.dirname(tree));
+  assert.deepEqual(paths(cleanup(s.env, { now })), [tree]);
+  const recent = new Date(now - 1000);
+  for (const name of ["HEAD", "index", "logs/HEAD"]) {
+    const file = path.join(primary, ".git", "worktrees", "tree", name), { atime, mtime } = fs.statSync(file);
+    fs.utimesSync(file, recent, recent);
+    has(cleanup(s.env, { now }), `skipped: ${tree} (changed less than 24 hours ago)`);
+    fs.utimesSync(file, atime, mtime);
+  }
+  assert.deepEqual(paths(cleanup(s.env, { now })), [tree]);
+});
+
+test("a linked worktree inside a candidate keeps the candidate in place", () => {
+  const s = setup(), now = future(), primary = repo(s);
+  mk(path.join(primary, ".gitignore"), "inner/\n");
+  git(s, primary, "add", ".gitignore");
+  git(s, primary, "commit", "-qm", "ignore");
+  const outer = worktree(s, primary, "outer"), job = doneJob(s, "app", "job"), whole = path.join(s.work, "jobs", "app", "whole");
+  for (const [name, dir] of [["one", path.join(outer, "inner", "one")], ["two", path.join(job, "two")], ["three", whole]])
+    git(s, primary, "worktree", "add", "-q", "-b", name, dir);
+  mk(path.join(whole, ".done"), "");
+  const result = cleanup(s.env, { now });
+  assert.deepEqual(paths(result), []);
+  has(result, `skipped: ${outer} (contains the linked Git worktree inner/one)`);
+  has(result, `skipped: ${job} (contains the linked Git worktree two)`);
+  has(result, `skipped: ${whole} (is a linked Git worktree)`);
+});
+
+test("unmerged and recent folders are rejected before anything reads them in full", (t) => {
+  const s = setup(), primary = repo(s), ahead = worktree(s, primary, "ahead"), log = path.join(s.root, "status-ran");
+  git(s, ahead, "commit", "-q", "--allow-empty", "-m", "ahead");
+  withGit(s, " status ", `: > ${JSON.stringify(log)}; exit 1`, () => assert.deepEqual(paths(cleanup(s.env, { now: future() })), []));
+  assert.equal(fs.existsSync(log), false);
+  const recent = doneJob(s, "app", "recent"), { readdirSync } = fs, read = [];
+  t.mock.method(fs, "readdirSync", (p, ...rest) => { read.push(p); return readdirSync(p, ...rest); });
+  has(cleanup(s.env), `skipped: ${recent} (changed less than 24 hours ago)`);
+  assert.ok(!read.includes(recent));
+});
+
+// Runs fn with a clock on which reading each entry below a folder called slow-* takes `ms` milliseconds.
+function withSlowFolders(t, ms, fn) {
+  const { lstatSync } = fs, now = performance.now.bind(performance);
+  let passed = 0;
+  t.mock.method(performance, "now", () => now() + passed);
+  t.mock.method(fs, "lstatSync", (p, ...rest) => { if (/\/slow-\d\//.test(p)) passed += ms; return lstatSync(p, ...rest); });
+  try { return fn(); } finally { t.mock.restoreAll(); }
+}
+
+test("slow folders use only a share of the run, and each limit names the variable that raises it", (t) => {
+  const s = setup(), now = future(), builds = path.join(s.ext, "builds"), [one, two] = ["slow-1", "slow-2"].map((name) => path.join(builds, name));
+  for (const dir of [one, two]) for (let i = 0; i < 600; i++) mk(path.join(dir, `f${i}`), "");
+  const small = folder(path.join(builds, "small"));
+  const project = declare(s, "app", [one, two, small]);
+  // 600 entries at 15 ms need 9 s; three equal shares of 20 s are 6 s each.
+  const both = withSlowFolders(t, 15, () => cleanup(s.env, { project, now, budgetMs: 20000 }));
+  assert.deepEqual(paths(both), [small]);
+  assert.match(both.id, /^[0-9a-f]{12}$/);
+  for (const dir of [one, two]) assert.ok(both.skipped.some((line) => line.startsWith(`skipped: ${dir} (not measured within its share of the run, `) &&
+    /--project .*CLEAN_DEV_CLEANUP_BUDGET_S/.test(line)), both.skipped.join("\n"));
+  // One slow folder gets what the others leave over: first a quarter, 4.5 s, and then the rest.
+  fs.rmSync(project, { recursive: true });
+  const others = ["small-2", "small-3"].map((name) => folder(path.join(builds, name)));
+  declare(s, "app", [one, small, ...others]);
+  assert.deepEqual(paths(withSlowFolders(t, 15, () => cleanup(s.env, { project, now, budgetMs: 20000 }))), [one, small, ...others]);
+  const env = { ...s.env, CLEAN_DEV_CLEANUP_ITEM_BUDGET_S: "2" };
+  has(withSlowFolders(t, 15, () => cleanup(env, { project, now })), `skipped: ${one} (not measured within 2 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
+  assert.equal(candidateBudgetMs(env), 2000);
+  for (const value of [undefined, "", "0", "-1", "soon"]) assert.equal(candidateBudgetMs({ CLEAN_DEV_CLEANUP_ITEM_BUDGET_S: value }), 60000);
+});
+
 test("a worktree move that Git refuses keeps the worktree and shows Git's reason", (t) => {
   const s = setup(), now = future(), primary = repo(s), tree = worktree(s, primary, "tree");
   const { id } = cleanup(s.env, { now });
@@ -153,9 +294,11 @@ test("a worktree move that Git refuses keeps the worktree and shows Git's reason
   assert.equal(refused.moved.length, 0);
   assert.deepEqual(refused.failed, [{ path: tree, error: "git worktree move failed: fatal: fixture refusal" }]);
   // A lock that appears after the rescan stops the move before Git is asked.
-  atFirstSync(t, () => git(s, primary, "worktree", "lock", tree));
-  const late = applyCleanup(s.env, { id: cleanup(s.env, { now }).id, now });
-  assert.equal(late.moved.length, 0);
+  doneJob(s, "app", "first");
+  const list = cleanup(s.env, { now });
+  afterFirstMove(t, () => git(s, primary, "worktree", "lock", tree));
+  const late = applyCleanup(s.env, { id: list.id, now });
+  assert.equal(late.moved.length, 1);
   assert.match(late.failed[0].error, /^candidate changed: .*\(locked worktree\)$/);
   assert.ok(fs.existsSync(path.join(tree, "tracked")));
 });
@@ -203,11 +346,14 @@ test("a finished group is offered whole only when every task in it is finished",
   const flat = doneJob(s, "flat");
   const secret = doneJob(s, "secret"), open = doneJob(s, "secret", "open");
   mk(path.join(secret, "hidden-task", "file"));
+  const within = doneJob(s, "app", "within");
+  mk(path.join(within, "deep", "hidden-file"));
   const result = cleanup(s.env, { now });
   assert.deepEqual(paths(result), [complete, flat, finished, open].sort());
   assert.deepEqual(new Set(result.skipped), new Set([
     `skipped: ${mixed} (.done here, but running is not finished)`,
-    `skipped: ${secret} (.done here, but a job in it is not finished)`]));
+    `skipped: ${secret} (.done here, but a job in it is not finished)`,
+    `skipped: ${within} (contains a name that the ignore pattern hidden* matches)`]));
 });
 
 test("the jobs of an opted-out project get one line with the reason", () => {
@@ -246,7 +392,7 @@ test("a blocked scope says which case it is", () => {
   fs.rmSync(disabled, { recursive: true });
   const invalid = declare(s, "invalid", [], { schemaVersion: 3 });
   assert.deepEqual(cleanup(s.env, { project: invalid, now }).skipped,
-    [`skipped: ${invalid} (the project file ${invalid}/.clean-development.json is invalid)`]);
+    [`skipped: ${invalid} (the project file ${invalid}/.clean-development.json is invalid: schemaVersion must be 2)`]);
   fs.rmSync(invalid, { recursive: true });
   const file = mk(path.join(s.root, "file")), missing = path.join(s.root, "missing");
   for (const project of [file, missing]) assert.deepEqual(cleanup(s.env, { project, now }).skipped, [`skipped: ${project} (not a directory)`]);
@@ -272,19 +418,41 @@ test("claims outside the cache roots are never offered and are explained", () =>
   assert.deepEqual(cleanup(s.env, { project, now }).skipped, []);
 });
 
-test("an unreadable claim behind a link does not show an ignored name", () => {
-  const s = setup('DEV_IGNORE="secret*"\n'), target = path.join(s.home, "dev", "other", "secret-thing");
-  mk(path.join(target, ".clean-development.json"), "{invalid");
-  const mine = folder(path.join(s.ext, "builds", "mine")), project = declare(s, "mine", [mine]);
-  fs.symlinkSync(target, path.join(s.home, "dev", "source", "alias"));
-  const all = cleanup(s.env, { now: future() }), scoped = cleanup(s.env, { project, now: future() });
-  has(all, "unknown-owner: skipped (unreadable claim in a folder with an ignored name)");
-  has(scoped, `skipped: claims of ${project} (unreadable file in a folder with an ignored name)`);
-  for (const result of [all, scoped]) assert.doesNotMatch(result.skipped.join("\n"), /secret/);
+test("a repository behind an ignored name is neither read nor named, and no declared folder is offered beside it", (t) => {
+  for (const text of ["{invalid", '{"schemaVersion":2,"enabled":false}']) {
+    const s = setup('DEV_IGNORE="secret*"\n'), now = future(), target = path.join(s.home, "dev", "other", "secret-thing");
+    mk(path.join(target, ".clean-development.json"), text);
+    const mine = folder(path.join(s.ext, "builds", "mine")), project = declare(s, "mine", [mine]);
+    assert.deepEqual(paths(cleanup(s.env, { project, now })), [mine]);
+    fs.symlinkSync(target, path.join(s.home, "dev", "source", "alias"));
+    const job = folder(path.join(s.work, "jobs", "alias", "done"));
+    mk(path.join(job, ".done"), "");
+    const { openSync } = fs;
+    t.mock.method(fs, "openSync", (p, ...rest) => { assert.ok(!String(p).includes("secret"), `read ${p}`); return openSync(p, ...rest); });
+    const all = cleanup(s.env, { now }), scoped = cleanup(s.env, { project, now });
+    t.mock.restoreAll();
+    assert.deepEqual([...paths(all), ...paths(scoped)], []);
+    assert.deepEqual(all.skipped, ["skipped: a repository behind an ignored name (not read)",
+      `skipped: ${path.dirname(job)} (its repository is behind an ignored name and was not read)`]);
+    assert.deepEqual(scoped.skipped, [`skipped: claims of ${project} (what lies behind an ignored name may claim the same folders)`]);
+  }
 });
 
-test("another project's overlapping claim protects a folder", (t) => {
-  const cases = [["inside", (p) => path.join(p, "nested")], ["missing inside"], ["parent", (p) => path.dirname(p)]];
+test("a folder with an ignored name that two projects declare is never named", () => {
+  const s = setup('DEV_IGNORE="secret*"\n'), now = future();
+  const secret = folder(path.join(s.ext, "builds", "secret-app")), mine = folder(path.join(s.ext, "builds", "mine"));
+  const project = declare(s, "one", [secret, mine]);
+  const alone = cleanup(s.env, { project, now });
+  assert.deepEqual([paths(alone), alone.skipped], [[mine], []]);
+  // What the other project declares cannot be followed, so it may be any folder.
+  declare(s, "two", [secret]);
+  const both = cleanup(s.env, { project, now });
+  assert.deepEqual([paths(both), both.skipped], [[], [`skipped: claims of ${project} (what lies behind an ignored name may claim the same folders)`]]);
+});
+
+test("another project's overlapping claim protects a folder", () => {
+  const cases = [["inside", (p) => path.join(p, "nested")], ["missing inside"], ["link to a missing folder inside", (p) => path.join(p, "gone", "output")],
+    ["parent", (p) => path.dirname(p)]];
   for (const [name, other] of cases) {
     const s = setup(), now = future();
     const target = folder(path.join(s.ext, "builds", "group", "output"));
@@ -296,14 +464,4 @@ test("another project's overlapping claim protects a folder", (t) => {
     assert.deepEqual(paths(result), [], name);
     has(result, `kept: ${target} (claimed by another project)`);
   }
-  const s = setup(), now = future();
-  const target = folder(path.join(s.ext, "builds", "group", "output"));
-  const project = declare(s, "a", [target]);
-  const list = cleanup(s.env, { project, now });
-  assert.deepEqual(paths(list), [target]);
-  atFirstSync(t, () => declare(s, "b", [path.join(target, "nested")]));
-  const result = applyCleanup(s.env, { id: list.id, project, now });
-  assert.equal(result.moved.length, 0);
-  assert.equal(result.failed[0].error, "candidate changed: project authority");
-  assert.ok(fs.existsSync(path.join(target, "nested", "file")));
 });

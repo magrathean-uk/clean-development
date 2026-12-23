@@ -1,30 +1,49 @@
-// Who owns what: the repositories, worktrees, jobs and project claims that decide which folders clean-up may list, and
-// the same questions again directly before a move.
+// Who owns what: the repositories, worktrees, jobs and project claims that decide which folders clean-up may move.
+// readAuthority() reads all of it once and refusal() holds the rules; the list and the check before a move use both.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { inside, readSmallFile, realPath } from "./fsutil.mjs";
-import { ignoreMatcher } from "./layout.mjs";
-import { interpretConfig } from "./project.mjs";
+import { inside, lstatOrNull, readSmallFile, realPath } from "./fsutil.mjs";
+import { ignoreMatcher, resolveLink } from "./layout.mjs";
+import { CONFIG, interpretConfig } from "./project.mjs";
 
 export const overlaps = (a, b) => inside(a, b) || inside(b, a);
 const AUTHORITY_BUDGET_MS = 60000;
 
-// Keep each checkout name, including aliases, because a job's ownership is keyed by that name.
-// Ignored names are dropped before anything below them is read.
-function checkouts(parent, errors, ignored) {
-  const found = [];
+// The folders of a cache root that env.zsh gives to every project. A project's declaration never offers one of them.
+export const SHARED_FOLDERS = [
+  ...["library", "swiftpm", "clang-modules", "homebrew", "xdg", "go-build", "go-mod", "bun", "pnpm-store", "npm", "yarn", "uv", "pip",
+    "huggingface", "torch", "nuget", "pycache", "playwright"].map((name) => `deps/${name}`),
+  "builds/DerivedData", "builds/shell", "scratch/shell"];
+const SESSION_KEY = /^[cx]-[A-Za-z0-9_-]{12}$/;
+
+// A macOS volume normally treats names that differ only in case or in Unicode form as one name.
+const nameKey = (name) => name.normalize("NFC").toLowerCase();
+
+// The real path, or null when an ignored name lies on the way: nothing behind such a name is read.
+function follow(p, { ignored, scopes }) {
+  const found = resolveLink(p, ignored, scopes);
+  return found.ignored || found.rest?.some(ignored) ? null : realPath(p);
+}
+
+// Adds the checkouts in one repository folder. Every name a checkout has there is kept, links included, because its jobs
+// are filed under that name. A link through an ignored name leaves only its own name in `unread`.
+function findRepositories(parent, named, view, found) {
+  let entries;
   try {
-    for (const d of fs.readdirSync(parent, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      if (ignored?.(d.name)) continue;
-      const dir = path.join(parent, d.name);
-      try {
-        if (!d.isDirectory() && !(d.isSymbolicLink() && fs.statSync(dir).isDirectory())) continue;
-        found.push(dir);
-      } catch { errors?.push(dir); }
-    }
-  } catch (e) { if (e.code !== "ENOENT") errors?.push(parent); }
-  return found;
+    if (!named) try { fs.lstatSync(parent); } catch (e) { if (e.code === "ENOENT") return; throw e; }
+    if (follow(parent, view) === null) throw new Error("not read");
+    entries = fs.readdirSync(parent, { withFileTypes: true });
+  } catch (e) { found.errors.push({ path: parent, missing: e.code === "ENOENT" && lstatOrNull(parent) === null }); return; }
+  for (const d of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    if (view.ignored(d.name) || !(d.isDirectory() || d.isSymbolicLink())) continue;
+    const dir = path.join(parent, d.name);
+    try {
+      const real = follow(dir, view);
+      if (real === null) found.unread.push(d.name);
+      else if (fs.lstatSync(real).isDirectory()) found.repos.push({ name: d.name, real });
+    } catch { found.errors.push({ path: dir, missing: false }); }
+  }
 }
 
 // Ignored names are dropped from the listing before anything below them is read. Each error is a path and its code.
@@ -38,21 +57,13 @@ export function directories(parent, errors, ignored) {
   }
 }
 
-export function authorityDirectories(c, ignored, tick) {
-  const errors = [];
-  const roots = [...new Set(["source", ...c.conf.devRepoDirs])].map((name) => path.join(c.home, "dev", name));
-  const repos = roots.flatMap((dir) => { tick(); return checkouts(dir, errors, ignored); });
-  const unreadable = [];
-  const worktrees = c.work ? directories(path.join(c.work, "worktrees"), unreadable, ignored)
-    .flatMap((dir) => { tick(); return directories(dir, unreadable, ignored); }) : [];
-  return { repos, worktrees, errors: [...errors, ...unreadable.map((e) => e.path)] };
-}
-
 // ok: Git answered yes. Otherwise status tells a real "no" (1 for the queries below) from a failure, code names a spawn
 // error such as ENOENT or ETIMEDOUT, and stderr holds Git's own message.
+// GIT_ variables of the caller would point Git at another repository, and core.fsmonitor names a program to start.
 export function git(dir, args) {
-  const r = spawnSync("git", ["--no-optional-locks", "-C", dir, ...args], {
-    encoding: "utf8", timeout: 10000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const r = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir, ...args], {
+    encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024, env: { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" }
   });
   return { ok: r.status === 0, status: r.status, code: r.error?.code ?? r.signal, out: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
 }
@@ -71,22 +82,18 @@ export function gitCommonDir(dir) {
   try { return ok && out ? realPath(path.resolve(dir, out)) : null; } catch { return null; }
 }
 
-// Null for a merged, clean worktree that Git can move; otherwise the reason to leave it out. Only a clear yes is null.
-export function worktreeObstacle(dir, ignored) {
-  const failed = (command, r) => `git ${command} failed: ${gitFailure(r, ignored)}`;
-  try { if (!fs.lstatSync(path.join(dir, ".git")).isFile()) return "not a linked worktree"; } catch (e) { return e.code; }
+// Whether Git can move the worktree at dir and it holds no work that the default branch lacks: { obstacle } with the
+// reason to leave it out, or { files }, the paths in it that Git ignores. Only clear answers count. The questions that need
+// no look at the files come first, because most worktrees in use end there.
+export function inspectWorktree(dir, ignored) {
+  const failed = (command, r) => ({ obstacle: `git ${command} failed: ${gitFailure(r, ignored)}` });
+  try { if (!fs.lstatSync(path.join(dir, ".git")).isFile()) return { obstacle: "not a linked worktree" }; } catch (e) { return { obstacle: e.code }; }
   const gitdir = checkoutGitDir(dir);
-  if (!gitdir) return "unreadable Git directory";
+  if (!gitdir) return { obstacle: "unreadable Git directory" };
   // git worktree move refuses both of these.
-  for (const [file, reason] of [[path.join(gitdir, "locked"), "locked worktree"], [path.join(dir, ".gitmodules"), "contains submodules"]]) {
-    try { fs.lstatSync(file); return reason; } catch (e) { if (e.code !== "ENOENT") return e.code; }
+  for (const [file, obstacle] of [[path.join(gitdir, "locked"), "locked worktree"], [path.join(dir, ".gitmodules"), "contains submodules"]]) {
+    try { fs.lstatSync(file); return { obstacle }; } catch (e) { if (e.code !== "ENOENT") return { obstacle: e.code }; }
   }
-  const status = git(dir, ["status", "--porcelain", "--untracked-files=normal"]);
-  if (status.out) return "uncommitted or untracked files";
-  if (!status.ok) return failed("status", status);
-  const top = git(dir, ["rev-parse", "--show-toplevel"]);
-  if (!top.ok) return failed("rev-parse", top);
-  if (!top.out || realPath(top.out) !== realPath(dir)) return "Git reports a different top folder";
   const remote = git(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
   if (!remote.ok && remote.status !== 1) return failed("symbolic-ref", remote);
   let base = remote.ok ? remote.out : "";
@@ -98,14 +105,46 @@ export function worktreeObstacle(dir, ignored) {
       if (found.ok) defaults.push(ref);
       else if (found.status !== 1) return failed("show-ref", found);
     }
-    if (defaults.length !== 1) return "no clear default branch";
+    if (defaults.length !== 1) return { obstacle: "no clear default branch" };
     [base] = defaults;
   }
   const merged = git(dir, ["merge-base", "--is-ancestor", "HEAD", base]);
-  if (merged.ok) return null;
-  if (merged.status !== 1) return failed("merge-base", merged);
-  const name = base.replace(/^refs\/(?:heads|remotes)\//, "");
-  return `has commits that are not in ${name.split("/").some(ignored) ? "the default branch" : name}; a squash or rebase merge looks like this`;
+  if (!merged.ok) {
+    if (merged.status !== 1) return failed("merge-base", merged);
+    const name = base.replace(/^refs\/(?:heads|remotes)\//, "");
+    return { obstacle: `has commits that are not in ${name.split("/").some(ignored) ? "the default branch" : name}; a squash or rebase merge looks like this` };
+  }
+  const top = git(dir, ["rev-parse", "--show-toplevel"]);
+  if (!top.ok) return failed("rev-parse", top);
+  if (!top.out || realPath(top.out) !== realPath(dir)) return { obstacle: "Git reports a different top folder" };
+  const status = git(dir, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "-z"]);
+  const entries = status.out.split("\0").filter(Boolean);
+  if (entries.some((entry) => !entry.startsWith("!! "))) return { obstacle: "uncommitted or untracked files" };
+  if (!status.ok) return failed("status", status);
+  return { files: entries.map((entry) => entry.slice(3)) };
+}
+
+// Null for a merged, clean worktree that Git can move; otherwise the reason to leave it out.
+export const worktreeObstacle = (dir, ignored) => inspectWorktree(dir, ignored).obstacle ?? null;
+
+// The latest change of the files that Git keeps for a checkout: a commit or a staged file is use, too.
+export function gitActivity(dir) {
+  const gitdir = checkoutGitDir(dir);
+  const times = gitdir ? ["HEAD", "index", path.join("logs", "HEAD")].map((name) => lstatOrNull(path.join(gitdir, name))) : [];
+  return Math.max(0, ...times.filter(Boolean).flatMap((st) => [st.mtimeMs, st.ctimeMs]));
+}
+
+// Whether the logs of a worktree and of its branch show a commit made there. Null when there is no log to tell.
+const OWN_COMMIT = /\t(?:(?:commit|cherry-pick|revert|am)\b|rebase\b[^\n:]*\((?:pick|reword|edit|squash|fixup|continue)\)|(?:merge|pull)\b[^\n]*: Merge made)/;
+export function hasOwnCommits(dir) {
+  const gitdir = checkoutGitDir(dir), common = commonDir(dir);
+  if (!gitdir || !common) return null;
+  const branch = /^ref: (refs\/heads\/.+)$/m.exec(readSmallFile(path.join(gitdir, "HEAD"), 4096).text ?? "")?.[1];
+  const logs = [path.join(gitdir, "logs", "HEAD"), ...(branch ? [path.join(common, "logs", branch)] : [])]
+    .map((file) => readSmallFile(file, 1024 * 1024));
+  // A log that is too long to read has seen commits.
+  if (logs.some((log) => log.code === "E2BIG" || OWN_COMMIT.test(log.text ?? ""))) return true;
+  return logs.some((log) => log.text) ? false : null;
 }
 
 // True or false for a job folder with or without a .done file; an error code when that cannot be told.
@@ -132,77 +171,198 @@ export function commonDir(dir) {
   } catch { return null; }
 }
 
-// Every project's claimed folders. enabled:false still protects the folders but never lists them.
-function claims(projects, errors, tick) {
-  const entries = [], seen = new Set();
-  for (const location of projects) {
+// What a project declares, or null without a project file. A file that cannot be used, or a declared folder that cannot be
+// resolved, disables the project and gives a `problem`. enabled:false still protects the folders but never offers them. A
+// declared folder behind an ignored name has the path null.
+function readProject(project, view) {
+  const file = path.join(project, CONFIG), unusable = (word, message) => ({ project, file, enabled: false, declared: [], problem: { word, message } });
+  const { text, code, message } = readSmallFile(file, 1024 * 1024);
+  if (code === "ENOENT") return null;
+  if (text === undefined) return unusable("unreadable", message);
+  try {
+    const { ok, errors, config } = interpretConfig(file, text, project);
+    if (!ok) return unusable("invalid", errors.join("; "));
+    const names = [...new Set([...(config.buildDirs ?? []), ...(config.depDirs ?? [])])];
+    return { project, file, enabled: config.enabled !== false, declared: names.map((name) => ({ name, path: follow(path.join(project, name), view) })) };
+  } catch (e) { return unusable("unreadable", `a declared folder cannot be resolved (${e.code || e.message})`); }
+}
+
+// Everything the rules need, read at one moment. c: context(env). project: the selected project, if any.
+//   repos      the checkouts in the repository folders: { name, real }; unread: names of those behind an ignored name.
+//   worktrees  the folders below worktrees/ in every work folder.
+//   projects   the project files of all of these and of the selected project (see readProject).
+//   errors     folders that could not be read, { path, missing }: a repository may be unknown, so no worktree or job moves.
+//   blocked    why nothing of the selected project may move: { file?, reason }.
+export function readAuthority(c, project, tick = () => {}) {
+  const ignored = ignoreMatcher(c.conf), real = (p) => { try { return realPath(p); } catch { return p; } };
+  const roots = [c.conf.internalRoot, c.conf.externalCache].map(realPath), works = [...new Set(c.works.map(realPath))];
+  const view = { ignored, scopes: [...new Set([path.join(c.home, "dev"), c.conf.devExternal, ...works, ...roots].map(real))] };
+  const found = { repos: [], unread: [], errors: [] }, named = new Set(c.conf.devRepoDirs);
+  for (const name of new Set(["source", ...named])) { tick(); findRepositories(path.join(c.home, "dev", name), named.has(name), view, found); }
+  const worktrees = [], unreadable = [];
+  for (const work of works) for (const group of directories(path.join(work, "worktrees"), unreadable, ignored)) {
     tick();
-    let project;
-    try { project = realPath(location); } catch { errors.push(location); continue; }
-    if (seen.has(project)) continue;
-    seen.add(project);
-    const file = path.join(project, ".clean-development.json");
-    try {
-      try { fs.lstatSync(file); } catch (e) { if (e.code === "ENOENT") continue; throw e; }
-      const { text } = readSmallFile(file, 1024 * 1024);
-      if (text === undefined) throw new Error("not a readable regular file");
-      const parsed = interpretConfig(file, text, project);
-      if (!parsed.ok) throw new Error("invalid project declaration");
-      const config = parsed.config;
-      const paths = [...(config.buildDirs ?? []), ...(config.depDirs ?? [])].map((value) => realPath(path.resolve(project, value)));
-      entries.push({ project, paths, enabled: config.enabled !== false });
-    } catch { errors.push(file); entries.push({ project, paths: [], enabled: false }); }
+    worktrees.push(...directories(group, unreadable, ignored));
   }
-  return entries;
-}
+  found.errors.push(...unreadable.map((e) => ({ path: e.path, missing: false })));
 
-export function authorityClaims(repos, worktrees, scope, errors, tick) {
-  // A common directory may be stored separately, even under a path named .git. Only
-  // a project discovered by policy or named explicitly can establish the primary.
-  const primary = new Set();
-  const checkouts = [...repos, ...(scope ? [scope] : [])];
-  for (const dir of new Set(checkouts)) {
-    tick();
-    const gitdir = checkoutGitDir(dir);
-    if (gitdir && gitdir === commonDir(dir)) primary.add(gitdir);
-  }
-  return { entries: claims([...checkouts, ...worktrees], errors, tick), primary };
-}
-
-export function jobOwnership(repos, protectedProjects, name, scope) {
-  const owners = new Set(repos.filter((dir) => path.basename(dir) === name).map(realPath));
-  return {
-    blocked: protectedProjects.some((entry) => path.basename(entry.project) === name || owners.has(entry.project)),
-    ambiguous: scope ? [...owners].some((owner) => owner !== scope) : owners.size > 1
-  };
-}
-
-// Check project authority again just before each rename, without re-walking candidate contents.
-export function authorisedForMove(item, c, project) {
-  const errors = [], deadline = performance.now() + AUTHORITY_BUDGET_MS;
-  const tick = () => { if (performance.now() > deadline) throw new Error("project authority inspection exceeded its budget"); };
-  const { repos, worktrees, errors: discoveryErrors } = authorityDirectories(c, ignoreMatcher(c.conf), tick);
-  if (discoveryErrors.length) return false;
   const scope = project ? realPath(project) : null;
-  const scopeGit = scope ? commonDir(scope) : null;
-  const sameProject = (dir) => dir === scope || (scopeGit !== null && commonDir(dir) === scopeGit);
-  const { entries: declared, primary } = authorityClaims(repos, worktrees, scope, errors, tick);
-  const protectedProjects = declared.filter((entry) => !entry.enabled);
-  if (scope && ((scopeGit !== null && !primary.has(scopeGit)) || protectedProjects.some((entry) => sameProject(entry.project)))) return false;
-  if (item.kind === "c") {
-    if (!scope || errors.length) return false;
-    const mine = declared.filter((entry) => entry.project === scope && entry.enabled).flatMap((entry) => entry.paths);
-    const others = declared.filter((entry) => !sameProject(entry.project)).flatMap((entry) => entry.paths);
-    return mine.includes(item.path) && !others.some((p) => overlaps(p, item.path));
+  const known = new Map();
+  const common = (dir) => { if (!known.has(dir)) known.set(dir, commonDir(dir)); return known.get(dir); };
+  // Checkouts that share a Git folder are one project; a folder without Git is one by itself.
+  const identity = (dir) => common(dir) ?? dir;
+  const sameProject = (dir) => scope !== null && identity(dir) === identity(scope);
+
+  const checkouts = [...found.repos.map((repo) => repo.real), ...(scope ? [scope] : [])];
+  // A common directory may be stored separately, even under a path named .git. Only a project discovered by policy or named
+  // explicitly can establish the primary.
+  const primary = new Set();
+  const projects = [];
+  for (const dir of new Set([...checkouts, ...worktrees])) {
+    tick();
+    if (checkouts.includes(dir)) { const gitdir = checkoutGitDir(dir); if (gitdir && gitdir === common(dir)) primary.add(gitdir); }
+    // Whoever selects a project behind an ignored name wants it read: only its declared folders are still held to the rule.
+    const entry = readProject(dir, dir === scope ? { ignored, scopes: view.scopes.filter((root) => !inside(root, dir) ||
+      !path.relative(root, dir).split(path.sep).some(ignored)) } : view);
+    if (entry) projects.push(entry);
   }
-  if (item.kind === "a") {
-    const common = commonDir(item.path);
-    return primary.has(common) && !protectedProjects.some((entry) => entry.project === item.path || commonDir(entry.project) === common);
+
+  const blocked = [];
+  if (scope) {
+    let problem = null;
+    try { if (!fs.statSync(scope).isDirectory()) problem = "not a directory"; } catch (e) { problem = e.code === "ENOENT" ? "not a directory" : e.code; }
+    if (problem) blocked.push({ reason: problem });
+    else {
+      if (common(scope) !== null && !primary.has(common(scope))) blocked.push({ reason: "its primary checkout is outside the configured repository folders" });
+      for (const entry of projects.filter((p) => !p.enabled && sameProject(p.project)))
+        blocked.push({ file: entry.file, reason: entry.problem ? `${entry.problem.word}: ${entry.problem.message}` : "disabled" });
+    }
   }
-  if (item.kind === "b") {
-    const name = path.relative(path.join(c.work, "jobs"), item.path).split(path.sep)[0];
-    const ownership = jobOwnership(repos, protectedProjects, name, scope);
-    return !ownership.blocked && !ownership.ambiguous;
+  return { ...found, ignored, roots, works, worktrees, scope, common, identity, sameProject, primary, projects, blocked };
+}
+
+// The selected project's own declarations.
+export const ownDeclarations = (a) => a.projects.find((entry) => entry.project === a.scope && entry.enabled)?.declared ?? [];
+
+// Whether a project file or a repository that was not read may declare the same folders as the selected project.
+export const claimsUncertain = (a) => a.errors.length > 0 || a.unread.length > 0 ||
+  a.projects.some((entry) => entry.problem || (!a.sameProject(entry.project) && entry.declared.some((d) => d.path === null)));
+
+export const OTHER_PROJECT = "belongs to another project";
+export const CLAIMED_ELSEWHERE = "claimed by another project";
+export const OUTSIDE_CACHE = "outside the cache roots; only folders in a cache root can be moved";
+const DISABLED = "the project file is disabled or invalid";
+
+// Why the folder may not move, or null. kind: a worktree, b job folder, c declared build or dependency folder. Whether the
+// folder's contents allow it is a separate question (see worktreeObstacle, and protection in cleanup.mjs).
+export function refusal(a, kind, item) {
+  if (a.blocked.length) return "the selected project is disabled, invalid or not known";
+  // No root or aggregate, even if a project claims it or a work folder is misconfigured.
+  if (a.roots.some((root) => inside(item, root) || path.dirname(item) === root)) return "a cache root or one of its main folders is never moved whole";
+  if (kind === "c") return claimRefusal(a, item);
+  if (a.errors.length) return "a repository or work folder cannot be read";
+  if (kind === "a") return worktreeRefusal(a, item);
+  return kind === "b" ? jobRefusal(a, item) : "unknown kind of folder";
+}
+
+// The names from worktrees/ or jobs/ of one of the work folders down to the item; none when it lies elsewhere.
+function namesBelow(a, folder, item) {
+  const base = a.works.map((work) => path.join(work, folder)).find((dir) => dir !== item && inside(dir, item));
+  return base ? path.relative(base, item).split(path.sep) : [];
+}
+
+function worktreeRefusal(a, item) {
+  if (namesBelow(a, "worktrees", item).length !== 2) return "not in a worktrees folder";
+  const common = a.common(item);
+  // A worktree is the selected project's only when its Git folder is the project's own (no folder-name rule).
+  if (a.scope && (common === null || !a.sameProject(item))) return OTHER_PROJECT;
+  if (common === null) return "unreadable Git directory";
+  if (!a.primary.has(common)) return "its primary checkout is outside the configured repository folders";
+  return a.projects.some((entry) => !entry.enabled && a.identity(entry.project) === common) ? DISABLED : null;
+}
+
+function jobRefusal(a, item) {
+  const names = namesBelow(a, "jobs", item), key = nameKey(names[0] ?? "");
+  if (names.length !== 1 && names.length !== 2) return "not in a jobs folder";
+  if (a.scope) {
+    // Jobs are filed under the names of the project's checkouts; its own folder name counts only when none is known.
+    const known = a.repos.filter((repo) => a.sameProject(repo.real)).map((repo) => repo.name);
+    if (!(known.length ? known : [path.basename(a.scope)]).some((name) => nameKey(name) === key)) return OTHER_PROJECT;
   }
-  return false;
+  if (a.unread.some((name) => nameKey(name) === key)) return "its repository is behind an ignored name and was not read";
+  const owners = new Set(a.repos.filter((repo) => nameKey(repo.name) === key).map((repo) => a.identity(repo.real)));
+  if (a.projects.some((entry) => !entry.enabled && (nameKey(path.basename(entry.project)) === key || owners.has(a.identity(entry.project))))) return DISABLED;
+  if (a.scope ? [...owners].some((owner) => owner !== a.identity(a.scope)) : owners.size > 1) return `jobs of another repository named ${names[0]}`;
+  if (!a.scope && !owners.size) return `no known repository is named ${names[0]}; it must be in ~/dev/source or in a folder named in DEV_REPO_DIRS`;
+  return null;
+}
+
+function claimRefusal(a, item) {
+  const mine = ownDeclarations(a).filter((d) => d.path === item);
+  if (!mine.length) return "the selected project does not declare it";
+  if (claimsUncertain(a)) return "another project that was not read may declare it";
+  const root = a.roots.find((dir) => inside(dir, item));
+  if (!root) return OUTSIDE_CACHE;
+  const [area, name] = path.relative(root, item).split(path.sep), key = nameKey(item);
+  if (["builds", "scratch"].includes(nameKey(area)) && SESSION_KEY.test(name)) return "the folder of an agent session";
+  if (SHARED_FOLDERS.map((folder) => path.join(root, folder)).some((dir) => {
+    let target = dir;
+    try { target = realPath(dir); } catch { /* the plain path still counts */ }
+    return overlaps(nameKey(dir), key) || overlaps(nameKey(target), key);
+  })) return "shared between projects";
+  if (a.projects.some((entry) => !a.sameProject(entry.project) && entry.declared.some((d) => overlaps(d.path, item)))) return CLAIMED_ELSEWHERE;
+  return declarationFor(a, item) ? null : mine[0].refused;
+}
+
+// The declaration that gives the selected project authority over the folder, or null.
+export function declarationFor(a, item) {
+  return ownDeclarations(a).filter((d) => d.path === item).find((d) => {
+    if (d.refused === undefined) d.refused = trackedLink(path.join(a.scope, d.name), a.ignored);
+    return d.refused === null;
+  }) ?? null;
+}
+
+// A repository can bring a link of its own to any cache folder, so a link that is stored in Git proves nothing about who
+// owns the target. Returns the reason, or null when no such link lies on the way.
+function trackedLink(p, ignored) {
+  for (const link of linksOn(p)) {
+    const dir = path.dirname(link);
+    if (!insideRepository(dir)) continue;
+    // Listing the whole folder, not the one name, finds the link under another spelling of the same name as well.
+    const r = git(dir, ["ls-files", "--stage", "-z", "--", ":(glob)*"]);
+    if (!r.ok) return `git ls-files failed: ${gitFailure(r, ignored)}`;
+    if (r.out.split("\0").some((line) => line.startsWith("120000 ") && nameKey(line.slice(line.indexOf("\t") + 1)) === nameKey(path.basename(link))))
+      return "reached through a link that the repository stores in Git";
+  }
+  return null;
+}
+
+// Every link that following p passes, each with its real parent folder.
+function linksOn(p) {
+  const links = [];
+  let parts = p.split(path.sep).filter(Boolean), current = path.sep;
+  while (parts.length && links.length <= 40) {
+    const name = parts.shift();
+    if (name === "." || name === "..") { if (name === "..") current = path.dirname(current); continue; }
+    const next = path.join(current, name);
+    if (!lstatOrNull(next)?.isSymbolicLink()) { current = next; continue; }
+    links.push(next);
+    const target = fs.readlinkSync(next);
+    if (path.isAbsolute(target)) current = path.sep;
+    parts = [...target.split(path.sep).filter(Boolean), ...parts];
+  }
+  return links;
+}
+function insideRepository(dir) {
+  for (let p = dir; ; p = path.dirname(p)) {
+    if (lstatOrNull(path.join(p, ".git"))) return true;
+    if (path.dirname(p) === p) return false;
+  }
+}
+
+// Asks the same rules again just before each move, without re-walking the folder: null, or the reason to leave it.
+export function authorisedForMove(item, c, project) {
+  const deadline = performance.now() + AUTHORITY_BUDGET_MS;
+  const tick = () => { if (performance.now() > deadline) throw new Error("project authority inspection exceeded its budget"); };
+  return refusal(readAuthority(c, project, tick), item.kind, item.path);
 }

@@ -19,14 +19,14 @@ const lockChild = path.join(here, "support", "lock-child.mjs");
 const darwinOnly = process.platform === "darwin" ? false : "Darwin-only: runs the real installer and needs the kernel flock on APFS";
 
 let source;
-// One fixture copy of the installer source per run, including the hook planner and fragments.
+// One fixture copy of the installer source per run, including the hook merger and its fragments.
 function sourceCopy() {
   if (source) return source;
   const base = process.env.CLEAN_DEV_TEST_DIR;
   if (!base || !path.isAbsolute(base)) throw new Error("CLEAN_DEV_TEST_DIR must be absolute scratch");
   fs.mkdirSync(base, { recursive: true });
   const dir = path.join(fs.realpathSync(fs.mkdtempSync(path.join(base, "installer-src-"))), "clean-development");
-  for (const name of ["runtime", "machine", "scripts", "fragments"]) fs.cpSync(path.join(plugin, name), path.join(dir, name), { recursive: true });
+  for (const name of ["runtime", "machine", "fragments"]) fs.cpSync(path.join(plugin, name), path.join(dir, name), { recursive: true });
   for (const name of ["installer.mjs", "install-lock.mjs", "install.sh"]) fs.copyFileSync(path.join(plugin, name), path.join(dir, name));
   return (source = dir);
 }
@@ -80,8 +80,8 @@ const hookLog = (f) => { try { return fs.readFileSync(path.join(f.state, "hook.l
 const lockish = (dir) => fs.readdirSync(dir).filter((n) => /\.lock$|\.tmp$/.test(n)).sort();
 const deadPid = () => spawnSync("/usr/bin/true").pid;
 const ownerPid = (p) => JSON.parse(fs.readFileSync(p, "utf8")).pid;
-// Interface 1, Logging: the busy records a refused installer run appends to hook.log.
-const busyOwner = (cls, pid) => new RegExp(`^\\S+ install\\.lock busy: owner ${cls} pid ${pid} harness null session null event null$`, "m");
+// The busy records a refused installer run appends to hook.log.
+const busyOwner = (cls, pid) => new RegExp(`^\\S+ install\\.lock busy: owner ${cls} pid ${pid}$`, "m");
 const busyGuard = (cls) => new RegExp(`^\\S+ install\\.lock busy: guard ${cls}$`, "m");
 function fixtureTransaction(f) {
   const id = `fixture-${randomUUID()}`, dir = path.join(f.state, "installations", id);
@@ -187,7 +187,7 @@ test("killed owner: a dead install.lock is reclaimed by --config and by --recove
   assert.equal(a.status, 0, a.stderr);
   assert.match(hookLog(f), new RegExp(`install\\.lock reclaimed: owner exited \\(lock free\\); owner pid ${c.pid} token `));
   assert.match(a.stderr, /install\.lock reclaimed: owner exited \(lock free\)/);
-  assert.match(hookLog(f), new RegExp(`^\\S+ install\\.lock reclaimed: owner exited \\(lock free\\); owner pid ${c.pid} token [0-9a-f-]{36} harness null session null event null acquiredAt \\d{4}-\\d\\d-\\d\\dT[0-9:.]+Z$`, "m"));
+  assert.match(hookLog(f), new RegExp(`^\\S+ install\\.lock reclaimed: owner exited \\(lock free\\); owner pid ${c.pid} token [0-9a-f-]{36} acquiredAt \\d{4}-\\d\\d-\\d\\dT[0-9:.]+Z$`, "m"));
   assert.deepEqual(lockish(f.state), []);
   // SIGKILLed after the receipt says activating: --config reclaims and stops at the unfinished transaction.
   f = fixture();
@@ -264,7 +264,7 @@ test("guard: dead format-2 guards are recovered by both commands; legacy only by
       const name = which === "guard" ? "install-recovery.lock" : "install.lock";
       // Dead pid: --config refuses and leaves it; --recover recovers it explicitly.
       let f = fixture();
-      const dead = deadPid(), body = JSON.stringify({ pid: dead, token: randomUUID(), acquiredAt: new Date().toISOString(), bootId: null, bootTime: null });
+      const dead = deadPid(), body = JSON.stringify({ pid: dead, token: randomUUID(), acquiredAt: new Date().toISOString() });
       fs.writeFileSync(f[which], body, { mode: 0o600 });
       const before = ino(f[which]);
       const cfg = run(f, ["--config"]);
@@ -274,7 +274,7 @@ test("guard: dead format-2 guards are recovered by both commands; legacy only by
       const id = fixtureTransaction(f), rec = run(f, ["--recover", id]);
       assert.equal(rec.status, 0, rec.stderr);
       assert.match(hookLog(f), new RegExp(`${name.replace(".", "\\.")} recovered explicitly \\(owner dead\\); owner pid ${dead} `));
-      assert.match(hookLog(f), new RegExp(`^\\S+ ${name.replace(".", "\\.")} recovered explicitly \\(owner dead\\); owner pid ${dead} token [0-9a-f-]{36} harness null session null event null acquiredAt \\d{4}-[0-9T:.-]+Z$`, "m"));
+      assert.match(hookLog(f), new RegExp(`^\\S+ ${name.replace(".", "\\.")} recovered explicitly \\(owner dead\\); owner pid ${dead} token [0-9a-f-]{36} acquiredAt \\d{4}-[0-9T:.-]+Z$`, "m"));
       assert.doesNotMatch(hookLog(f), /reclaimed/);
       assert.equal(receiptStatus(f, id), "rolled-back");
       assert.deepEqual(lockish(f.state), []);

@@ -21,5 +21,14 @@ for (const harness of ["claude", "codex"]) {
     if (event === "Stop" && hook.async === true) errors.push(`${harness} Stop must be synchronous`);
   }
 }
+// These files check the version of Node before anything else can run, so each of them has to state the minimum itself.
+const minimum = JSON.parse(text("package.json")).engines.node.replace(/^>=\s*/, "");
+const STATED = [/Node(?:\.js)? (?:>= ?)?(\d+)()\.(\d+)/g, /-gt (\d+) .*?-eq (\d+) .*?-ge (\d+)/g, /major < (\d+) .*?major === (\d+) .*?minor < (\d+)/g];
+for (const p of ["install.sh", "runtime/bin/clean-development", "runtime/lib/launch.mjs", "installer.mjs"]) {
+  const stated = STATED.flatMap((form) => [...text(p).matchAll(form)]);
+  if (!stated.length) errors.push(`${p}: no check for the minimum Node.js version found`);
+  for (const [found, major, same, minor] of stated)
+    if (`${major}.${minor}` !== minimum || (same && same !== major)) errors.push(`${p}: package.json asks for Node.js ${minimum}, this file says: ${found}`);
+}
 if (errors.length) { console.error(errors.join("\n")); process.exitCode = 1; }
-else console.log(`release ${VERSION}: runtime, environment, manifests, skill and hook fragments agree`);
+else console.log(`release ${VERSION}: runtime, environment, manifests, skill, hook fragments and minimum Node.js version agree`);

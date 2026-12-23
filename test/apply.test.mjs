@@ -3,10 +3,26 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { cli, mk } from "./helpers.mjs";
+import { pathToFileURL } from "node:url";
+import { cli, mk, runtime } from "./helpers.mjs";
 import { future, setup, folder, claim, paths, snapshot, git, futureCli } from "./support/cleanup-fixtures.mjs";
 import { cleanup } from "../runtime/lib/cleanup.mjs";
 import { applyCleanup, applyText } from "../runtime/lib/apply.mjs";
+import { VERSION } from "../runtime/lib/conf.mjs";
+import { formatBytes } from "../runtime/lib/format.mjs";
+
+// The manifest without its explanation: one array of columns for each line.
+const records = (manifest) => fs.readFileSync(manifest, "utf8").split("\n").filter((line) => line && !line.startsWith("# ")).map((line) => line.split("\t"));
+const moveLine = (item, name) => ["move", JSON.stringify(item.path), JSON.stringify(name), item.kind, String(item.bytes), item.reason];
+const movedLine = (name) => ["moved", JSON.stringify(name)];
+const homeTrash = (s) => path.join(s.home, ".Trash");
+const driveTrash = (s) => path.join(s.vol, ".Trashes", String(process.getuid()));
+const manifests = (trash) => fs.readdirSync(trash).map((dir) => path.join(trash, dir, "MANIFEST.txt"));
+function doneJob(s, name) {
+  const job = folder(path.join(s.work, "jobs", "project", name));
+  mk(path.join(job, ".done"));
+  return job;
+}
 
 test("an opt-out added after apply rescan prevents the individual move", (t) => {
   const s = setup(), now = future();
@@ -68,23 +84,29 @@ test("apply CLI moves two volumes separately, skips rows, records manifests and 
   const result = assertApplyContained(s, JSON.parse(run.stdout));
   assert.equal(result.moved.length, 2);
   assert.equal(result.bytes, 10);
+  assert.equal(result.allocated, result.moved[0].allocated + result.moved[1].allocated);
   assert.equal(result.volumes.length, 2);
   assert.ok(fs.existsSync(skipped));
   for (const item of result.moved) {
     const volume = item.path === external ? s.vol : s.home;
-    const trash = item.path === external ? path.join(s.vol, ".Trashes", String(process.getuid())) : path.join(s.home, ".Trash");
+    const trash = item.path === external ? driveTrash(s) : homeTrash(s);
     assert.ok(item.destination.startsWith(trash + path.sep));
     assert.match(path.basename(path.dirname(item.destination)), /^clean-development-\d{8}T\d{6}\.\d{3}Z-/);
-    assert.equal(fs.existsSync(item.path), false);
+    assert.deepEqual(fs.readdirSync(item.path), []);
     assert.equal(fs.readFileSync(path.join(item.destination, "nested", "file"), "utf8"), "12345");
-    assert.deepEqual(fs.readFileSync(item.manifest, "utf8").trimEnd().split("\n"), [`${JSON.stringify(item.path)}\t${item.bytes}\t${item.reason}`]);
+    const name = path.basename(item.destination), manifest = fs.readFileSync(item.manifest, "utf8");
+    assert.deepEqual(records(item.manifest), [moveLine(item, name), movedLine(name)]);
+    assert.ok(manifest.startsWith(`# clean-development ${VERSION}: `), manifest);
+    assert.match(manifest, /^# .*\bmv "/m);
+    assert.match(manifest, /^# .*\bgit -C "[^"]+" worktree move "/m);
     const actual = fs.statfsSync(volume), reported = result.volumes.find((v) => v.path === volume);
     assert.equal(reported.bytes, 5);
+    assert.equal(reported.allocated, item.allocated);
     assert.ok(Number.isFinite(reported.free));
     assert.ok(Math.abs(reported.free - Number(actual.bavail) * Number(actual.bsize)) < 64 * 1024 * 1024);
   }
   const text = applyText(result);
-  assert.match(text, /^moved: 2 items, 10 B\n/);
+  assert.ok(text.startsWith(`moved: 2 items, ${formatBytes(result.allocated)}\n`), text);
   assert.equal(text.split("\n").filter((line) => line.startsWith("free:")).length, 2);
   for (const item of result.moved) {
     assert.ok(text.includes(`original: ${item.path}\n`));
@@ -92,6 +114,7 @@ test("apply CLI moves two volumes separately, skips rows, records manifests and 
     assert.ok(text.includes(`manifest: ${item.manifest}\n`));
   }
   assert.match(text, /move the folder from Trash back to its original path/);
+  assert.match(text, /an empty folder is in the old place\. Remove it before you restore/);
   assert.match(text, /Space returns when the Trash is emptied/);
   const empty = JSON.parse(cli(s, ["cleanup", "--project", project, "--json"]).stdout);
   const before = snapshot(s.root);
@@ -110,6 +133,7 @@ test("apply CLI moves two volumes separately, skips rows, records manifests and 
 
   const original = text.split("\n").find((line) => line.startsWith("original: ")).slice("original: ".length);
   const destination = text.split("\n").find((line) => line.startsWith("Trash: ")).slice("Trash: ".length);
+  fs.rmdirSync(original);
   fs.renameSync(destination, original);
   assert.equal(fs.readFileSync(path.join(original, "nested", "file"), "utf8"), "12345");
 });
@@ -189,9 +213,8 @@ test("cross-device and permission rename failures retain originals, copy nothing
     assert.deepEqual(result.moved.map((r) => r.path), [other]);
     const group = path.dirname(result.moved[0].destination);
     assert.deepEqual(fs.readdirSync(group).sort(), [path.basename(result.moved[0].destination), "MANIFEST.txt"].sort());
-    const manifest = fs.readFileSync(path.join(group, "MANIFEST.txt"), "utf8");
-    assert.equal(manifest.split("\n").filter(Boolean).length, 1);
-    assert.ok(!manifest.includes(JSON.stringify(item)));
+    const name = path.basename(result.moved[0].destination);
+    assert.deepEqual(records(path.join(group, "MANIFEST.txt")), [moveLine(result.moved[0], name), movedLine(name)]);
     const text = applyText(result);
     assert.ok(text.includes(`original: ${other}\n`));
     assert.ok(text.includes(`Trash: ${result.moved[0].destination}\n`));
@@ -205,25 +228,25 @@ test("cross-device and permission rename failures retain originals, copy nothing
   }
 });
 
-test("redirected Trash and manifest write failures prevent moves and can be retried", (t) => {
-  const s = setup(), now = future(), item = folder(path.join(s.work, "jobs", "project", "item"));
-  mk(path.join(item, ".done"));
+test("redirected Trash and manifest write failures prevent moves, are reported once and can be retried", (t) => {
+  const s = setup(), now = future(), item = doneJob(s, "item"), other = doneJob(s, "other"), trash = homeTrash(s);
   const elsewhere = path.join(s.root, "elsewhere");
   fs.mkdirSync(elsewhere);
-  fs.symlinkSync(elsewhere, path.join(s.home, ".Trash"));
+  fs.symlinkSync(elsewhere, trash);
   const id = cleanup(s.env, { now }).id;
   const unsafe = apply(s, { id, now });
   assert.equal(unsafe.status, 1);
-  assert.match(unsafe.failed[0].error, /unsafe Trash directory/);
+  const later = "the Trash of this volume cannot be used, see above";
+  assert.deepEqual(unsafe.failed, [{ path: item, error: `cannot use the Trash at ${trash}: unsafe Trash directory: ${trash}` }, { path: other, error: later }]);
   assert.ok(fs.existsSync(item));
   assert.deepEqual(fs.readdirSync(elsewhere), []);
-  fs.renameSync(path.join(s.home, ".Trash"), path.join(s.home, "redirected-trash"));
+  fs.renameSync(trash, path.join(s.home, "redirected-trash"));
   const mock = t.mock.method(fs, "writeSync", () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); });
   const full = apply(s, { id, now });
   mock.mock.restore();
   assert.equal(full.status, 1);
-  assert.equal(full.failed[0].error, "ENOSPC");
-  assert.ok(fs.existsSync(item));
+  assert.deepEqual(full.failed, [{ path: item, error: `cannot use the Trash at ${trash}: ENOSPC` }, { path: other, error: later }]);
+  assert.ok(fs.existsSync(item) && fs.existsSync(other));
   console.log(`negative manifest: ${applyText(full).split("\n").at(-1)}`);
   assert.equal(apply(s, { id, now }).status, 0);
 });
@@ -260,7 +283,7 @@ test("worktree move and restore preserves status, branch and an unavailable sibl
   }
 });
 
-test("worktree keep marker added after approval retracts its manifest entry", (t) => {
+test("worktree keep marker added after approval leaves no manifest entry", (t) => {
   const s = setup(), now = future(), repo = path.join(s.home, "dev", "source", "repo");
   fs.mkdirSync(repo, { recursive: true });
   git(s, repo, "init", "-q", "-b", "main");
@@ -281,9 +304,7 @@ test("worktree keep marker added after approval retracts its manifest entry", (t
   assert.equal(result.moved.length, 0);
   assert.match(result.failed[0].error, /candidate changed/);
   assert.ok(fs.existsSync(path.join(item, ".clean-development-keep")));
-  const trash = path.join(s.home, ".Trash");
-  const [dir] = fs.readdirSync(trash);
-  assert.equal(fs.readFileSync(path.join(trash, dir, "MANIFEST.txt"), "utf8"), "");
+  assert.deepEqual(manifests(homeTrash(s)).map(records), [[]]);
   assert.ok(git(s, repo, "worktree", "list", "--porcelain").includes(`worktree ${item}\n`));
 });
 
@@ -314,8 +335,140 @@ test("worktree failure after a Git move retains the recovery manifest", () => {
   assert.match(text, /^moved: 1 item, [^\n]+\nerrors reported: 1\n/);
   assert.ok(text.includes(`Trash: ${moved.destination}\n`));
   assert.ok(text.includes(`error: ${item} (git worktree move failed`));
-  assert.ok(fs.readFileSync(moved.manifest, "utf8").includes(JSON.stringify(item)));
+  const name = path.basename(moved.destination);
+  assert.deepEqual(records(moved.manifest), [moveLine(moved, name), movedLine(name)]);
   assert.equal(git(s, moved.destination, "status", "--porcelain"), "");
   git(s, moved.destination, "worktree", "move", moved.destination, item);
   assert.equal(git(s, item, "status", "--porcelain"), "");
+});
+
+test("an apply that is killed has said where its manifest is, and the manifest says what moved", () => {
+  // at: killed after the first move is complete, or after the second item's line is written and before its rename.
+  for (const at of ["between", "before rename"]) {
+    const s = setup(), now = future(), one = doneJob(s, "one"), two = doneJob(s, "two"), list = cleanup(s.env, { now });
+    const script = `import fs from "node:fs";
+import { applyCleanup } from ${JSON.stringify(pathToFileURL(path.join(runtime, "lib", "apply.mjs")).href)};
+const die = () => process.kill(process.pid, "SIGKILL"), rename = fs.renameSync;
+fs.renameSync = (from, to) => { if (from === ${JSON.stringify(two)}) die(); return rename(from, to); };
+applyCleanup(process.env, { id: ${JSON.stringify(list.id)}, now: ${now}, onProgress: (event) => {
+  fs.writeSync(2, JSON.stringify(event) + "\\n");
+  if (event.type === "moved" && ${at === "between"}) die();
+} });`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
+    assert.equal(run.signal, "SIGKILL", run.stderr);
+    const [manifest] = manifests(homeTrash(s)), group = path.dirname(manifest);
+    assert.deepEqual(run.stderr.trim().split("\n").map((line) => JSON.parse(line)),
+      [{ type: "manifest", path: manifest }, { type: "moved", path: one, destination: path.join(group, "1-one") }]);
+    const open = at === "between" ? [] : [moveLine(list.items[1], "2-two")];
+    assert.deepEqual(records(manifest), [moveLine(list.items[0], "1-one"), movedLine("1-one"), ...open]);
+    assert.ok(!fs.existsSync(one) && fs.existsSync(path.join(group, "1-one", ".done")));
+    assert.ok(fs.existsSync(path.join(two, ".done")) && !fs.existsSync(path.join(group, "2-two")));
+  }
+});
+
+test("a project can build again through its link after its declared folder was moved", (t) => {
+  const s = setup(), now = future(), target = folder(path.join(s.ext, "builds", "owned"));
+  fs.chmodSync(target, 0o750);
+  const project = claim(s, "owner", { buildDirs: [target] }), link = path.join(project, "claim-0");
+  const result = apply(s, { project, now, id: cleanup(s.env, { project, now }).id });
+  assert.equal(result.status, 0, JSON.stringify(result.failed));
+  assert.equal(fs.statSync(target).mode & 0o7777, 0o750);
+  fs.mkdirSync(path.join(link, "debug"));
+  assert.deepEqual(fs.readdirSync(target), ["debug"]);
+  // Without the empty folder the item has still moved, and the result says both.
+  const id = cleanup(s.env, { project, now }).id, mkdir = fs.mkdirSync;
+  t.mock.method(fs, "mkdirSync", (p, ...rest) => {
+    if (p === target) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return mkdir(p, ...rest);
+  });
+  const partial = apply(s, { project, now, id });
+  assert.equal(partial.status, 1);
+  assert.deepEqual(partial.moved.map((item) => item.path), [target]);
+  assert.deepEqual(partial.failed, [{ path: target, error: "moved, but no empty folder could be put in its place: EACCES" }]);
+  assert.equal(records(partial.moved[0].manifest).at(-1)[0], "moved");
+});
+
+test("an item stays when the Trash is on another device or the drive goes away during apply", (t) => {
+  const stat = fs.statSync, fsync = fs.fsyncSync;
+  const otherDevice = (match) => t.mock.method(fs, "statSync", (p, ...rest) => {
+    const result = stat(p, ...rest);
+    if (match(p)) result.dev += 1;
+    return result;
+  });
+  const cases = [
+    ["Trash", (s) => otherDevice((p) => p === driveTrash(s)), (s) => `cannot use the Trash at ${driveTrash(s)}: Trash is on a different volume`],
+    ["folder of the run", (s) => otherDevice((p) => path.dirname(String(p)) === driveTrash(s)), () => "Trash is on a different volume"],
+    ["drive", (s) => t.mock.method(fs, "fsyncSync", (fd) => { fsync(fd); s.env.DEV_STORAGE_VOLUME_TEST = "absent"; }),
+      () => "external volume is not mounted and writable"]
+  ];
+  for (const [name, change, error] of cases) {
+    const s = setup(), now = future(), target = folder(path.join(s.ext, "builds", "owned"));
+    const project = claim(s, "owner", { buildDirs: [target] }), { id } = cleanup(s.env, { project, now });
+    const mock = change(s), result = apply(s, { project, now, id });
+    mock.mock.restore();
+    assert.equal(result.status, 1, name);
+    assert.deepEqual(result.moved, [], name);
+    assert.deepEqual(result.failed, [{ path: target, error: error(s) }], name);
+    assert.ok(fs.existsSync(path.join(target, "nested", "file")), name);
+    assert.deepEqual(manifests(driveTrash(s)).flatMap(records), [], name);
+    assert.equal(fs.existsSync(homeTrash(s)), false, name);
+  }
+});
+
+test("a Trash folder that another user owns or can write to is not used", (t) => {
+  const s = setup(), now = future(), target = folder(path.join(s.ext, "builds", "owned")), trash = driveTrash(s);
+  const project = claim(s, "owner", { buildDirs: [target] }), { id } = cleanup(s.env, { project, now });
+  fs.mkdirSync(trash, { recursive: true });
+  const refusal = (error) => {
+    const result = apply(s, { project, now, id });
+    assert.deepEqual([result.status, result.moved, result.failed], [1, [], [{ path: target, error: `cannot use the Trash at ${trash}: ${error}` }]]);
+    assert.ok(fs.existsSync(path.join(target, "nested", "file")));
+    assert.deepEqual(fs.readdirSync(trash), []);
+  };
+  fs.chmodSync(trash, 0o770);
+  refusal("other users can write to the folder");
+  fs.chmodSync(trash, 0o700);
+  const lstat = fs.lstatSync;
+  const mock = t.mock.method(fs, "lstatSync", (p, ...rest) => {
+    const result = lstat(p, ...rest);
+    if (p === trash) result.uid += 1;
+    return result;
+  });
+  refusal("the folder belongs to another user");
+  mock.mock.restore();
+  // Everybody may write to .Trashes itself.
+  fs.chmodSync(path.dirname(trash), 0o1777);
+  assert.equal(apply(s, { project, now, id }).status, 0);
+});
+
+test("a manifest that cannot be closed or completed does not hide what moved", (t) => {
+  for (const method of ["closeSync", "writeSync"]) {
+    const s = setup(), now = future(), item = doneJob(s, "item"), { id } = cleanup(s.env, { now });
+    const original = fs[method];
+    let failed = false;
+    const mock = t.mock.method(fs, method, (fd, ...rest) => {
+      const wanted = method === "closeSync" ? !fs.existsSync(item) : String(rest[0]).startsWith("moved\t");
+      if (failed || !wanted) return original(fd, ...rest);
+      failed = true;
+      if (method === "closeSync") original(fd);
+      throw Object.assign(new Error("fixture"), { code: "EIO" });
+    });
+    const result = apply(s, { id, now });
+    mock.mock.restore();
+    assert.equal(result.status, 1);
+    assert.deepEqual(result.moved.map((row) => row.path), [item]);
+    const { manifest, destination } = result.moved[0], name = path.basename(destination), closing = method === "closeSync";
+    assert.deepEqual(result.failed, [{ path: manifest, error: closing ? "cannot close the manifest: EIO" : `cannot record that ${item} was moved: EIO` }]);
+    assert.deepEqual(records(manifest), [moveLine(result.moved[0], name), ...(closing ? [movedLine(name)] : [])]);
+  }
+});
+
+test("apply refuses while the storage policy is missing", () => {
+  const s = setup(false), now = future(), job = doneJob(s, "item");
+  fs.rmSync(s.config);
+  const { id } = cleanup(s.env, { now }), before = snapshot(s.root), result = apply(s, { id, now });
+  assert.equal(result.status, 3);
+  assert.match(result.error, /^cleanup refused: .*storage\.conf is missing or has no settings.*nothing moved/);
+  assert.deepEqual(snapshot(s.root), before);
+  assert.ok(fs.existsSync(job));
 });

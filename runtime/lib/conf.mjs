@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { strictlyBelow } from "./fsutil.mjs";
+import { inside, strictlyBelow } from "./fsutil.mjs";
 
 export const VERSION = "2026.12.1";
 
@@ -21,24 +21,18 @@ export const hookShimPath = (env = process.env) => path.join(runtimeRoot(env), "
 export const RELEASE_DIR = /^\d+\.\d+\.\d+$/;
 export const confPath = (env = process.env) => path.join(machineDir(env), "storage.conf");
 
-const NUMERIC = {
-  EXTERNAL_BUILD_DAYS: 14, EXTERNAL_PRUNE_EVERY_DAYS: 7,
-  INTERNAL_BUILD_IDLE_HOURS: 24, SESSION_STALE_HOURS: 24, BIG_DOWNLOAD_GB: 5, INTERNAL_MIN_FREE_GB: 40
-};
-// Retired with the dependency cap: still accepted and validated as NUMERIC values are, so one storage.conf
-// stays valid for the rollback and installed releases that read them, but ignored: no default and no conf field.
-const RETIRED_NUMERIC = ["DEPS_CAP_GB", "DEPS_MIN_IDLE_HOURS"];
-const LISTS = {
-  DEV_TOP_ALLOW: "machine source",
-  HOME_DOT_ALLOW: ".agents .aws .cache .claude .codex .config .cups .gnupg .local .opencode .ssh .thumbnails .Trash .warp .zsh_sessions",
-  HOME_DOTFILE_ALLOW: ".CFUserTextEncoding .DS_Store .claude.json .claude.json.backup .gitconfig .zcompdump .zprofile .zsh_history .zshenv .zshrc",
-  DEV_DOT_ALLOW: ".DS_Store"
-};
+// Accepted so that one storage.conf stays valid for older releases, which read these keys; nothing here uses the values.
+// The first list once limited or pruned something: a set key gets a warning, because its file still promises that.
+const RETIRED_LIMITS = ["DEPS_CAP_GB", "DEPS_MIN_IDLE_HOURS", "EXTERNAL_BUILD_DAYS", "EXTERNAL_PRUNE_EVERY_DAYS", "INTERNAL_BUILD_IDLE_HOURS", "SESSION_STALE_HOURS"];
+// BIG_DOWNLOAD_GB is advice that the agent skill reads from the file.
+const UNREAD_NUMBERS = ["BIG_DOWNLOAD_GB", "INTERNAL_MIN_FREE_GB"];
+const UNREAD = ["STORAGE_CONF_VERSION", "SD_VOLUME", "DEV_TOP_ALLOW", "HOME_DOT_ALLOW", "HOME_DOTFILE_ALLOW"];
 
 // Layout keys that may repeat: every occurrence adds one entry (in file order); they cannot be referenced as $KEY.
 export const REPEATABLE = ["DEV_LAYOUT", "DEV_EXTERNAL_LAYOUT", "DEV_RULE"];
 const LAYOUT_LISTS = ["DEV_IGNORE", "DEV_EXTERNAL_IGNORE", "DEV_REPO_DIRS", "DEV_SIZE_DIRS"];
-export const LAYOUT_CLASSES = ["keep", "rebuild", "scratch"];
+// managed: live state or work that only `clean-development cleanup` may clear. Only keep is a cleanup boundary.
+export const LAYOUT_CLASSES = ["keep", "managed", "rebuild", "scratch"];
 // A layout entry may name the variable env.zsh exports for its folder; storage and routing names are reserved.
 const LAYOUT_VARIABLE = /^DEV_[A-Z][A-Z0-9_]*$/;
 const RESERVED_VARIABLE = /^(?:DEV_ENV_.*|DEV_STORAGE_.*|DEV_CACHE_.*|DEV_EXTERNAL|DEV_EXTERNAL_.*|DEV_LAYOUT.*|DEV_IGNORE.*|DEV_RULE.*|DEV_REPO_DIRS|DEV_SIZE_DIRS|DEV_TOP_.*|DEV_DOT_.*)$/;
@@ -49,15 +43,24 @@ export function parseLayoutEntry(raw) {
   const fields = raw.split(" ");
   const [name, cls] = fields;
   let rest = fields.slice(2), variable = null;
-  if (rest.length && LAYOUT_VARIABLE.test(rest[0])) { variable = rest[0]; rest = rest.slice(1); }
-  const entry = { name: name || "", class: cls || "", variable, purpose: rest.join(" ") };
   const errors = [];
+  if (rest[0]?.startsWith("DEV_")) {
+    if (LAYOUT_VARIABLE.test(rest[0])) variable = rest[0];
+    else errors.push(`layout variable ${JSON.stringify(rest[0])} of ${name} is invalid; use DEV_, a capital, then capitals, digits and underscores`);
+    rest = rest.slice(1);
+  }
+  const entry = { name: name || "", class: cls || "", variable, purpose: rest.join(" ") };
   if (!LAYOUT_NAME.test(entry.name) || entry.name === "." || entry.name === "..") errors.push(`layout folder name ${JSON.stringify(entry.name)} is invalid`);
   if (!LAYOUT_CLASSES.includes(entry.class)) errors.push(`layout class of ${entry.name} must be ${LAYOUT_CLASSES.join(", ")}`);
   if (variable && RESERVED_VARIABLE.test(variable)) errors.push(`layout variable ${variable} is reserved`);
   if (errors.length) entry.variable = null; // the shell reader exports nothing for an invalid entry
   return { entry, errors };
 }
+
+// White space is this ASCII set and no more: what else counts as space differs between JavaScript and a shell's locale.
+const SPACE = /[ \t\r\v\f]+/;
+const trim = (line) => line.replace(/^[ \t\r\v\f]+|[ \t\r\v\f]+$/g, "");
+const words = (value = "") => value.split(SPACE).filter(Boolean);
 
 // Parses the restricted KEY=value syntax documented at the top of storage.conf. Outside layout keys, $NAME and ${NAME}
 // name HOME or an earlier key, a $ before any other character is literal, and a ${ that does not form ${NAME} is an
@@ -91,11 +94,13 @@ export function parseConf(text, env = process.env) {
       i = j + 1 + used;
     }
   };
-  text.split(/\r?\n/).forEach((line, i) => {
+  // The shell reader cannot skip the mark, so the file is invalid here too instead of being read in two ways.
+  if (text.startsWith("\uFEFF")) { errors.push("the file starts with a byte order mark; save it as UTF-8 without one"); text = text.slice(1); }
+  text.split("\n").forEach((line, i) => {
     const lineNo = i + 1;
-    const t = line.trim();
+    const t = trim(line);
     if (!t || t.startsWith("#")) return;
-    const m = t.match(/^([A-Z][A-Z0-9_]*)=(.*)$/);
+    const m = t.match(/^([A-Z][A-Z0-9_]*)=([^]*)$/);
     if (!m) { errors.push(`line ${lineNo}: not KEY=value`); return; }
     let [, key, raw] = m;
     const layout = LAYOUT_KEYS.has(key);
@@ -109,15 +114,18 @@ export function parseConf(text, env = process.env) {
       if (!raw.endsWith('"') || raw.length < 2) { fail("unterminated quote"); return; }
       value = layout ? raw.slice(1, -1) : expand(raw.slice(1, -1), lineNo);
     } else {
-      if (/\s/.test(raw)) { fail("unquoted value contains spaces"); return; }
+      if (SPACE.test(raw)) { fail("unquoted value contains spaces"); return; }
       value = layout ? raw : expand(raw, lineNo);
     }
     if (value === null) return;
+    if (LAYOUT_LISTS.includes(key) && Object.hasOwn(values, key)) fail(`${key} is set twice, which cancels the first line; put all entries on one line`);
     if (REPEATABLE.includes(key)) values[key] = [...(values[key] ?? []), value];
     else values[key] = value;
   });
   return { values, errors, layoutErrors };
 }
+
+const plainAbsolute = (p) => path.isAbsolute(p) && !p.includes("\0") && !p.split(path.sep).some((s) => s === ".." || s === ".");
 
 export function loadConf(env = process.env, { text: suppliedText } = {}) {
   const home = homeDir(env);
@@ -126,47 +134,49 @@ export function loadConf(env = process.env, { text: suppliedText } = {}) {
   const errors = [];
   const warnings = [];
   try { text = suppliedText ?? fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") warnings.push(`${file} missing; defaults apply`); else errors.push(`${file}: ${e.code || e.message}`);
+    if (e.code === "ENOENT") warnings.push(`${file} is missing, so the defaults apply`); else errors.push(`${file} cannot be read (${e.code || e.message})`);
   }
   const parsed = parseConf(text, env);
   errors.push(...parsed.errors);
   const v = parsed.values;
-  const keys = new Set(["STORAGE_CONF_VERSION", "EXTERNAL_VOLUME", "EXTERNAL_ROOT", "EXTERNAL_CACHE", "INTERNAL_ROOT", "LAB_ROOT", "MODELS_ROOT", "SD_VOLUME", "DEV_EXTERNAL", ...REPEATABLE, ...LAYOUT_LISTS, ...Object.keys(NUMERIC), ...RETIRED_NUMERIC, ...Object.keys(LISTS)]);
+  const policyMissing = !errors.length && !parsed.layoutErrors.length && !Object.keys(v).length;
+  if (policyMissing && !warnings.length) warnings.push(`${file} has no settings, so the defaults apply`);
+  const keys = new Set(["EXTERNAL_VOLUME", "EXTERNAL_VOLUME_ID", "EXTERNAL_ROOT", "EXTERNAL_CACHE", "INTERNAL_ROOT", "LAB_ROOT", "MODELS_ROOT", "DEV_EXTERNAL", "DEV_DOT_ALLOW",
+    ...REPEATABLE, ...LAYOUT_LISTS, ...RETIRED_LIMITS, ...UNREAD_NUMBERS, ...UNREAD]);
   for (const key of Object.keys(v)) if (!keys.has(key)) errors.push(`unknown policy key ${key}`);
   const externalVolume = v.EXTERNAL_VOLUME ?? "External";
   const externalRoot = v.EXTERNAL_ROOT ?? `/Volumes/${externalVolume}/dev`;
   const conf = {
-    file,
-    version: VERSION,
+    policyMissing,
     externalVolume,
+    externalVolumeId: v.EXTERNAL_VOLUME_ID ?? "",
     externalRoot,
     externalCache: v.EXTERNAL_CACHE ?? path.join(externalRoot, "cache"),
     internalRoot: v.INTERNAL_ROOT ?? path.join(home, "dev", "machine", "cache"),
     labRoot: v.LAB_ROOT ?? `/Volumes/${externalVolume}/dev/lab`,
     modelsRoot: v.MODELS_ROOT ?? `/Volumes/${externalVolume}/models`,
-    sdVolume: v.SD_VOLUME || "",
     devExternal: v.DEV_EXTERNAL,
     devExternalSet: v.DEV_EXTERNAL !== undefined,
     devLayout: v.DEV_LAYOUT ?? [],
     devExternalLayout: v.DEV_EXTERNAL_LAYOUT ?? [],
     devRule: v.DEV_RULE ?? [],
-    devIgnore: (v.DEV_IGNORE ?? "").split(/\s+/).filter(Boolean),
-    devExternalIgnore: (v.DEV_EXTERNAL_IGNORE ?? "").split(/\s+/).filter(Boolean),
-    devRepoDirs: (v.DEV_REPO_DIRS ?? "").split(/\s+/).filter(Boolean),
-    devSizeDirs: (v.DEV_SIZE_DIRS ?? "").split(/\s+/).filter(Boolean),
+    // One trailing slash is how people write a folder; names are compared without it.
+    devIgnore: words(v.DEV_IGNORE).map((name) => name.replace(/\/$/, "")),
+    devExternalIgnore: words(v.DEV_EXTERNAL_IGNORE).map((name) => name.replace(/\/$/, "")),
+    devRepoDirs: words(v.DEV_REPO_DIRS),
+    devSizeDirs: words(v.DEV_SIZE_DIRS),
+    DEV_DOT_ALLOW: new Set(words(v.DEV_DOT_ALLOW ?? ".DS_Store")),
     layoutErrors: [...parsed.layoutErrors],
     errors,
     warnings
   };
   const plainDecimal = (raw) => { const n = Number(raw); return Number.isFinite(n) && n >= 0 && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw); };
-  for (const [k, def] of Object.entries(NUMERIC)) {
-    if (v[k] !== undefined && !plainDecimal(v[k])) { errors.push(`${k} must be a non-negative plain decimal`); conf[k] = def; } else conf[k] = v[k] === undefined ? def : Number(v[k]);
-  }
-  for (const k of RETIRED_NUMERIC) if (v[k] !== undefined && !plainDecimal(v[k])) errors.push(`${k} must be a non-negative plain decimal`);
-  for (const [k, def] of Object.entries(LISTS)) conf[k] = new Set((v[k] ?? def).split(/\s+/).filter(Boolean));
-  for (const k of ["externalRoot", "externalCache", "internalRoot", "labRoot", "modelsRoot"]) {
-    if (!path.isAbsolute(conf[k]) || conf[k].includes("\0") || conf[k].split(path.sep).some((s) => s === ".." || s === ".")) errors.push(`${k} must be absolute without . or .. components`);
-    else conf[k] = path.resolve(conf[k]);
+  for (const k of [...RETIRED_LIMITS, ...UNREAD_NUMBERS]) if (v[k] !== undefined && !plainDecimal(v[k])) errors.push(`${k} must be a non-negative plain decimal`);
+  for (const k of RETIRED_LIMITS) if (v[k] !== undefined) warnings.push(`${k} is set in storage.conf but no longer limits or prunes anything`);
+  if (v.EXTERNAL_VOLUME_ID !== undefined && !/^[A-Za-z0-9-]{8,64}$/.test(v.EXTERNAL_VOLUME_ID)) errors.push("EXTERNAL_VOLUME_ID must be 8 to 64 letters, digits and hyphens");
+  for (const [k, field] of [["EXTERNAL_ROOT", "externalRoot"], ["EXTERNAL_CACHE", "externalCache"], ["INTERNAL_ROOT", "internalRoot"], ["LAB_ROOT", "labRoot"], ["MODELS_ROOT", "modelsRoot"]]) {
+    if (!plainAbsolute(conf[field])) errors.push(`${k} must be absolute without . or .. components`);
+    else conf[field] = path.resolve(conf[field]);
   }
   const marker = `/Volumes/${externalVolume}`;
   const idx = conf.externalRoot.indexOf(marker);
@@ -175,39 +185,45 @@ export function loadConf(env = process.env, { text: suppliedText } = {}) {
   if (!okRoot) errors.push(`EXTERNAL_ROOT must be below /Volumes/${externalVolume}`);
   // DEV_EXTERNAL: the external dev root, by default the volume's dev folder; at or below the mount point.
   if (conf.devExternal === undefined) conf.devExternal = path.join(conf.mountPoint ?? `/Volumes/${externalVolume}`, "dev");
-  else if (!path.isAbsolute(conf.devExternal) || conf.devExternal.includes("\0") || conf.devExternal.split(path.sep).some((s) => s === ".." || s === ".")) {
-    errors.push("devExternal must be absolute without . or .. components");
-  } else {
+  else if (!plainAbsolute(conf.devExternal)) errors.push("DEV_EXTERNAL must be absolute without . or .. components");
+  else {
     conf.devExternal = path.resolve(conf.devExternal);
-    if (conf.mountPoint && conf.devExternal !== conf.mountPoint && !strictlyBelow(conf.mountPoint, conf.devExternal)) errors.push(`DEV_EXTERNAL must be below /Volumes/${externalVolume}`);
+    if (conf.mountPoint && !inside(conf.mountPoint, conf.devExternal)) errors.push(`DEV_EXTERNAL must be below /Volumes/${externalVolume}`);
   }
+  const variables = new Set();
   for (const [field, root] of [["devLayout", "mac"], ["devExternalLayout", "external"]]) {
     const seen = new Set();
     conf[field] = conf[field].map((raw) => {
       const { entry, errors: entryErrors } = parseLayoutEntry(raw);
       if (seen.has(entry.name)) entryErrors.push(`layout folder ${entry.name} is declared twice for the ${root} root`);
       seen.add(entry.name);
+      // Both shells export in file order, so the later folder would silently take the variable over.
+      if (entry.variable && variables.has(entry.variable)) entryErrors.push(`layout variable ${entry.variable} is named by two entries`);
+      variables.add(entry.variable);
       conf.layoutErrors.push(...entryErrors);
       return entry;
     });
   }
-  for (const name of [...conf.devRepoDirs, ...conf.devSizeDirs.flatMap((p) => p.split("/"))]) {
-    if (!(name === "*" || (LAYOUT_NAME.test(name) && name !== "." && name !== ".."))) conf.layoutErrors.push(`layout path component ${JSON.stringify(name)} is invalid`);
+  for (const [key, names] of [["DEV_IGNORE", conf.devIgnore], ["DEV_EXTERNAL_IGNORE", conf.devExternalIgnore]]) {
+    for (const name of names) if (!name || name.includes("/")) conf.layoutErrors.push(`${key} entry ${JSON.stringify(name || "/")} never matches; give one name without a slash`);
+  }
+  const plainName = (name) => LAYOUT_NAME.test(name) && name !== "." && name !== "..";
+  for (const name of conf.devRepoDirs) if (!plainName(name)) conf.layoutErrors.push(`DEV_REPO_DIRS entry ${JSON.stringify(name)} must be one folder name without *`);
+  for (const entry of conf.devSizeDirs) {
+    if (!entry.split("/").every((name) => name === "*" || plainName(name))) conf.layoutErrors.push(`DEV_SIZE_DIRS entry ${JSON.stringify(entry)} must be folder names, or * for one level, joined by /`);
   }
   if (!externalVolume || externalVolume.includes("/") || externalVolume === "." || externalVolume === "..") errors.push("EXTERNAL_VOLUME must be one volume name");
-  if (!strictlyBelow(path.resolve(conf.externalRoot), path.resolve(conf.externalCache))) errors.push("EXTERNAL_CACHE must be below EXTERNAL_ROOT");
-  const anchors = [conf.internalRoot, conf.externalCache].map((p) => path.resolve(p));
-  if (anchors[0] === anchors[1] || strictlyBelow(anchors[0], anchors[1]) || strictlyBelow(anchors[1], anchors[0])) errors.push("cache anchors must not overlap");
-  for (const anchor of anchors) {
-    // Caches may not contain machine state/toolchains, source, HOME or protected model/lab data.
-    for (const protectedPath of [home, path.join(home, "dev", "machine"), path.join(home, "dev", "source"), conf.labRoot, conf.modelsRoot]) {
-      const p = path.resolve(protectedPath);
-      if (anchor === p || strictlyBelow(anchor, p)) errors.push(`cache root contains protected path ${p}`);
-    }
-    for (const p of [path.join(home, "dev", "source"), path.join(home, "dev", "machine", "state"), path.join(home, "dev", "machine", "toolchains"), conf.labRoot, conf.modelsRoot].map((p) => path.resolve(p))) {
-      if (strictlyBelow(p, anchor)) errors.push(`cache root is inside protected path ${p}`);
-    }
-    if (anchor === path.parse(anchor).root) errors.push("cache root must not be a filesystem root");
+  // A path that is not absolute has its error already and cannot be compared.
+  const roots = [["INTERNAL_ROOT", conf.internalRoot], ["EXTERNAL_CACHE", conf.externalCache]].filter(([, p]) => plainAbsolute(p));
+  if (plainAbsolute(conf.externalRoot) && plainAbsolute(conf.externalCache) && !strictlyBelow(conf.externalRoot, conf.externalCache)) errors.push("EXTERNAL_CACHE must be below EXTERNAL_ROOT");
+  if (roots.length === 2 && (inside(roots[0][1], roots[1][1]) || inside(roots[1][1], roots[0][1]))) errors.push("INTERNAL_ROOT and EXTERNAL_CACHE must not overlap");
+  const machine = path.join(home, "dev", "machine");
+  const closed = [path.join(home, "dev", "source"), path.join(machine, "state"), path.join(machine, "toolchains"), conf.labRoot, conf.modelsRoot].filter(plainAbsolute);
+  for (const [key, anchor] of roots) {
+    // A cache is disposable, so it must not be, hold or lie in machine state, toolchains, source, HOME or lab and model data.
+    const held = [path.resolve(home), machine, ...closed].find((p) => inside(anchor, p)), holder = closed.find((p) => strictlyBelow(p, anchor));
+    if (held) errors.push(anchor === held ? `${key} is the protected folder ${held}` : `${key} contains the protected folder ${held}`);
+    if (holder) errors.push(`${key} is inside the protected folder ${holder}`);
   }
   conf.valid = errors.length === 0;
   // Startup is fail-open using a known routing default; invalid policy never authorises cleanup.

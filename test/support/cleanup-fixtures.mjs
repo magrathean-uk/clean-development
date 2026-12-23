@@ -14,7 +14,8 @@ export function setup(mounted = true) {
   fs.appendFileSync(s.config, `DEV_EXTERNAL=${s.vol}/no-dev-root\n`);
   s.work = path.join(s.home, "dev", "work");
   fs.mkdirSync(s.work, { recursive: true });
-  for (const root of [s.ext, s.int]) fs.mkdirSync(root, { recursive: true });
+  // Only the jobs of a known repository are ever offered; most tests use jobs/project.
+  for (const dir of [s.ext, s.int, path.join(s.home, "dev", "source", "project")]) fs.mkdirSync(dir, { recursive: true });
   return s;
 }
 export function folder(p) { mk(path.join(p, "nested", "file"), "12345"); return p; }
@@ -37,6 +38,13 @@ export function claim(s, name, config) {
   mk(path.join(project, ".clean-development.json"), typeof config === "string" ? config : JSON.stringify(config));
   return project;
 }
+// A finished job for the repository `name`, which gets a folder in ~/dev/source.
+export function doneJob(s, name, job = "done", work = s.work) {
+  fs.mkdirSync(path.join(s.home, "dev", "source", name), { recursive: true });
+  const p = folder(path.join(work, "jobs", name, job));
+  mk(path.join(p, ".done"), "");
+  return p;
+}
 export const paths = (result, kind) => result.items.filter((r) => !kind || r.kind === kind).map((r) => r.path);
 export function snapshot(root) {
   const entries = [];
@@ -52,12 +60,30 @@ export function snapshot(root) {
 }
 
 export function git(s, dir, ...args) {
-  const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, ...args], { encoding: "utf8", env: {
+  const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: {
     ...s.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid"
   } });
   assert.equal(run.status, 0, run.stderr);
   return run.stdout.trim();
+}
+
+// A repository with one commit on main.
+export function repository(s, dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  git(s, dir, "init", "-q", "-b", "main");
+  mk(path.join(dir, "tracked"), "original");
+  git(s, dir, "add", "tracked");
+  git(s, dir, "commit", "-qm", "fixture");
+  return dir;
+}
+
+// Runs change once during an apply: directly after the first item (a job or a declared folder) has moved, and so before the
+// checks of the next one.
+export function afterFirstMove(t, change) {
+  const { renameSync } = fs;
+  let changed = false;
+  t.mock.method(fs, "renameSync", (from, to) => { renameSync(from, to); if (!changed) { changed = true; change(); } });
 }
 
 // Age fixtures without changing the real filesystem clock or weakening production age checks.
