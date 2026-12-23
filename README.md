@@ -1,6 +1,6 @@
 <h1 align="center">Clean Development</h1>
 
-<p align="center">Routes development caches, build output and scratch files to configured storage, and clears them safely.</p>
+<p align="center">Routes development caches and agent scratch files to configured storage and exports folders for build output. Cleanup offers only merged worktrees, finished jobs and folders a project declares inside a cache root; it leaves other shared caches alone.</p>
 
 <p align="center">
   <a href="https://github.com/magrathean-uk/clean-development/tree/main/docs">Documentation</a> ·
@@ -34,9 +34,9 @@ The installer keeps a rollback record, so an install can be undone. Source `env.
 
 ## Features
 
-- Routes cache, build and scratch locations by `storage.conf`: the external volume when it is mounted and writable, the internal root otherwise.
+- Chooses cache, build and scratch locations by `storage.conf`: the external volume when it is mounted and writable, the internal root otherwise. Download and compiler caches move by themselves; `xcodebuild`, `swift build` and `cargo` need an output flag. See [which tools move](docs/usage.md#which-tools-move).
 - `clean-development report` prints free space, storage sizes and routing problems; `report --check` checks routing without measuring.
-- `clean-development cleanup` lists what could be cleared and changes nothing; `cleanup --apply <id>` moves the approved items to the Trash.
+- `clean-development cleanup` lists clean merged worktrees, finished jobs and, with `--project DIR`, the build or dependency folders that project declares inside a cache root. Other shared caches are never offered. The list changes nothing; `cleanup --apply <id>` moves the approved items to the Trash.
 - `clean-development layout --check` compares the development folders with the layout in `storage.conf`.
 - `clean-development lanes` prints which host kind runs each of a project's declared checks.
 - Installs as an immutable versioned copy with rollback and recovery, and merges its SessionStart hook without touching unrelated entries.

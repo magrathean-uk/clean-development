@@ -4,7 +4,7 @@ Runtime requirements, install, rollback, storage and cleanup behaviour, and the 
 
 ## Requirements
 
-Clean Development routes development caches, build output and scratch files to configured storage, and helps clear them safely. It is designed for macOS workstations using Claude Code or Codex. OpenCode can use the environment routing.
+Clean Development routes development caches and agent scratch files to configured storage and exports folders for build output. Cleanup offers only merged worktrees, finished jobs and folders a project declares inside a cache root; it leaves other shared caches alone. It is designed for macOS workstations using Claude Code or Codex. OpenCode can use the environment routing.
 
 It has three parts: `env.zsh` routing, three commands (`report`, `cleanup` and `layout`) and a SessionStart hook that prints one context line. Nothing runs at the end of a session and nothing deletes files: cleanup only moves approved items to the volume Trash.
 
@@ -19,12 +19,39 @@ See the [install-and-undo walkthrough](install-and-undo.md) for a short example 
 
 ## What it does
 
-- Routes cache, build and scratch locations according to `machine/storage.conf`. The external volume is used when it is mounted and its cache directory is writable; otherwise the internal root is used, and dependency caches and builds still go there.
+- Chooses cache, build and scratch locations according to `machine/storage.conf`. The external volume is used when it is mounted and its cache directory is writable; otherwise the internal root is used. Caches move by themselves, but some build tools need a flag; see [Which tools move](#which-tools-move).
 - `clean-development report` prints free space, storage sizes and routing problems. Size measurements share a 10-second time budget. If a measurement runs out of time, the report names its path and marks the size incomplete. Set `CLEAN_DEV_REPORT_BUDGET_S` to choose another budget. A blocked filesystem call can outlast it. `report --check` checks routing without measuring storage.
-- `clean-development cleanup` lists what could be cleared and never changes anything. `cleanup --apply <id>` moves the approved items to the Trash.
+- `clean-development cleanup` lists clean merged worktrees, finished jobs and, with `--project DIR`, the build or dependency folders that project declares inside a cache root. Other shared caches are never offered. The list never changes anything. `cleanup --apply <id>` moves the approved items to the Trash.
 - `clean-development layout --check` compares `~/dev` and the external dev root with the layout in `storage.conf`. It reports unknown entries, misplaced Git repositories, oversized records, idle work and README drift. `layout --write-readmes` refreshes managed READMEs and preserves existing edits. If a README needs to be replaced deliberately, first move it aside so you can recover it.
 - `clean-development lanes` prints the project's declared work lanes (which host kind, `linux`, `windows` or `mac`, runs each check) with the command line for this machine; `lanes --check` exits 1 when a project declares none. Declare them in the optional `lanes` object of `.clean-development.json`: `"lanes": {"test": {"host": "linux", "cmd": "cargo test"}}`; a `mac` lane needs a `reason`. Runner prefixes belong to the machine, not the project: `~/.config/clean-development/runners.json` (or under `$XDG_CONFIG_HOME`) maps each host to prefixes, for example `{"linux": ["linux-run {project} -- bash -c {cmd}"], "windows": ["win-run {project} -- {cmd}"]}`. `{project}` becomes the directory name limited to `[A-Za-z0-9._-]`; `{cmd}` becomes the lane command as one quoted shell word, so the local shell never interprets it (a prefix without `{cmd}` gets it appended); later prefixes are fallbacks. Every printed line starts with `cd <project directory> &&`. A lane's `cmd` is code that runs on the host you choose. Nothing is executed; without a runners file the bare line is `cd <dir> && <cmd>`. An invalid `lanes` block does not affect cleanup declarations.
 - The SessionStart hook prints one line: mode, root, free space, a layout note when the quick layout checks find something, and for a project with a `.clean-development.json` a `lanes: linux N, windows N, mac N` (or `none declared`) segment.
+
+### Which tools move
+
+These follow the exported variables by themselves:
+
+- package downloads: Homebrew, npm, pnpm, Yarn Classic, Bun, uv, pip, NuGet and Go modules
+- compiler caches: the Go build cache, Clang's default module cache and Python bytecode
+- models and browsers: the Hugging Face hub and assets caches, Torch and Playwright
+- any other tool that follows `XDG_CACHE_HOME`
+
+Build folders do not move by themselves. `xcodebuild`, `swift build` and `cargo` keep their usual output folders unless you pass one. Use a separate subfolder for each project:
+
+```sh
+xcodebuild -scheme MyApp -derivedDataPath "$XCODE_DERIVED_DATA_PATH/MyApp" build
+swift build --scratch-path "$CLEAN_DEV_BUILDS/my-package/swift" --cache-path "$SWIFTPM_SHARED_CACHE"
+cargo build --target-dir "$CLEAN_DEV_BUILDS/my-crate/cargo"
+```
+
+`$CLEAN_DEV_BUILDS` is different for each agent session, so a new session starts with an empty build folder there.
+
+### Before you add the source line
+
+- Existing downloads stay where they are. Nothing is moved, linked or deleted, and tools download again into the new folders. The largest are usually `~/.cache/huggingface/hub`, `~/.cache/torch` and `~/Library/Caches/ms-playwright`.
+- To avoid a repeat download, source the file in one shell, copy the contents of the old folder into `$HF_HUB_CACHE`, `$TORCH_HOME` or `$PLAYWRIGHT_BROWSERS_PATH`, and check the tool finds them before you remove the old copy.
+- The external and internal roots are separate. Something downloaded while the drive is connected is downloaded again if you need it while the drive is away.
+- If you already set one of the routed variables, the first load replaces your value.
+- If `HF_HOME` is not set, Hugging Face tools derive it from `XDG_CACHE_HOME`, so they look for a saved login in the new cache folder. To keep using the existing login, put `export HF_HOME="$HOME/.cache/huggingface"` before the source line.
 
 ## Install
 
@@ -40,9 +67,9 @@ After reviewing the preview, install the runtime and environment files:
 
 The installer places an immutable versioned copy under `~/dev/machine/runtime/clean-development/<version>` and switches `active`. It refreshes the managed hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` to SessionStart only, preserving unrelated entries. Codex positional preferences that need remapping block installation. `--config` keeps an existing storage policy; `--replace-config` replaces it on purpose. Before switching, it writes one rollback record with the previous active target and the rollback command to `~/dev/machine/runtime/clean-development/rollback/` (`--record-dir DIR` chooses another directory), retaining older release directories. If an install fails part way, `install.sh --recover ID` restores its activation files and removes that installation's staging folder; when a user edit is the only conflict, inspect it first and add `--accept-current` to leave that content untouched. `install.sh --rollback ID` restores a committed installation's previous activation files and hooks, preserving conflicting user edits for review.
 
-The environment file routes `XDG_CACHE_HOME` and leaves your locale, XDG config, data and state locations, installed toolchain homes, model stores, VM homes, Docker config and telemetry preferences unchanged. `HF_HOME` stays with the host because it may hold credentials; only `HF_HUB_CACHE` and `HF_ASSETS_CACHE` are routed. `CARGO_HOME` and `RUSTUP_HOME` remain host-managed.
+The environment file routes `XDG_CACHE_HOME` and the tool caches listed in [Which tools move](#which-tools-move). That includes model and browser downloads: `HF_HUB_CACHE`, `HF_ASSETS_CACHE`, `TORCH_HOME` and `PLAYWRIGHT_BROWSERS_PATH`. It leaves your locale, XDG config, data and state locations, installed toolchain homes, VM homes, Docker config and telemetry preferences unchanged, and does not move files under `MODELS_ROOT`. It does not set `HF_HOME`, which may hold credentials. `CARGO_HOME` and `RUSTUP_HOME` remain host-managed.
 
-Source `~/dev/machine/env.zsh` from the startup file your shell loads (`~/.zshenv` for zsh, `~/.bash_profile` or `~/.bashrc` for Bash):
+Read [Before you add the source line](#before-you-add-the-source-line) first. Then source `~/dev/machine/env.zsh` from the startup file your shell loads (`~/.zshenv` for zsh, `~/.bash_profile` or `~/.bashrc` for Bash):
 
 ```sh
 [ -r "$HOME/dev/machine/env.zsh" ] && . "$HOME/dev/machine/env.zsh"
