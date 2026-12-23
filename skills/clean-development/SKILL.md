@@ -5,7 +5,9 @@ description: Storage placement and cleanup guidance for configured macOS develop
 
 # Clean Development 2026.12.0
 
-Run `clean-development version` before relying on a command. Commands: `report`, `cleanup`, `layout`. The only hook is a SessionStart line.
+Run `clean-development version` before relying on a command. Commands: `report`, `cleanup`, `layout`, `lanes`, `init`. The only hook is a SessionStart line. If the version differs from this heading, trust the command's own `--help`.
+
+The skill can be installed without the runtime. If the command is not found or a routing variable is empty, use the project's own defaults and tell the user that the runtime is not installed, or not loaded in this shell. Do not install it unasked.
 
 ## Modes
 
@@ -19,26 +21,35 @@ A shell is in external mode when the configured volume is mounted and its cache 
 | Throwaway build output | `$CLEAN_DEV_BUILDS` |
 | Dependency caches | `$DEVCACHE/deps/<tool>` (Cargo homes stay host-managed) |
 | Worktrees and jobs | `$CLEAN_DEV_WORK/<kind>/<repo>/<task>` |
-| VMs, models, datasets | `LAB_ROOT`, `MODELS_ROOT` or the project's data path |
+| VMs, models, datasets | `$DEVLAB`, `$DEVMODELS` or the project's data path |
 | Source, evidence, rollback, handovers | The repository or a durable records directory |
 
-Never keep unfinished work, rollback data or evidence only in cache or scratch. Every project declares its Git-ignored `buildDirs` and `depDirs` in `.clean-development.json`, and no build output stays in a main checkout. Delete any simulator, VM or container you created before you return your result. Bulky task output goes under `$CLEAN_DEV_WORK/jobs`; `.plan/work` keeps text only. Stop only jobs you started. Before downloads above `BIG_DOWNLOAD_GB`, make sure the external volume is mounted.
+Never keep unfinished work, rollback data or evidence only in cache or scratch. Each of the user's own projects declares its Git-ignored `buildDirs` and `depDirs` in `.clean-development.json`, and no build output stays in a main checkout. Bulky task output goes under `$CLEAN_DEV_WORK/jobs/<repo>/<task>`. Stop only jobs you started. Before a download above `BIG_DOWNLOAD_GB`, make sure the external volume is mounted; read that limit from `~/dev/machine/storage.conf`, because the shell does not export it.
+
+Before you return your result, stop and delete only the throwaway simulators, virtual machines and containers that you made for your own checks. Keep anything the user asked for or that holds data, and name it in your result.
 
 ## Folder layout
 
-When the machine declares a layout, `~/dev/README.md` (and the external dev root's README) lists what belongs where; follow it:
-
-1. Code we write goes in `source/`, other people's code in `opensource/`; each root has only its listed folders.
-2. A project's hand-overs, decisions and small evidence go in `records/<project>/`, never at a root or in scratch.
-3. Scratch goes in `work/` (`$CLEAN_DEV_WORK`), tool plumbing in `machine/`; both can be wiped except machine state.
-4. Anything over 500 MB, or pure output, goes on the external drive under the same path.
-5. Anything not listed in the README does not belong; `clean-development layout --check` says so (exit 1 with findings). `layout --write-readmes` regenerates the READMEs after a layout change.
+When the machine declares a layout, `~/dev/README.md` (and the external dev root's README) lists what belongs where on that machine; follow it. `clean-development layout --check` reports entries that the layout does not list (exit 1 with findings). A reported entry is a question for the user, not something to remove. `layout --write-readmes` regenerates the READMEs after a layout change.
 
 A folder holding a `.clean-development-keep` file stays out of cleanup. Add one to output you need to keep inside a worktree, job or build folder. `layout --write-readmes` preserves hand-authored files. Move one aside before choosing to generate a replacement.
 
 ## Where work runs
 
-Declare each check in the `lanes` object of `.clean-development.json` with the host kind that runs it (`linux`, `windows` or `mac`) and its command. Run `clean-development lanes` to see the exact command line for this machine and use it as printed (it already starts in the project directory and carries the command as one quoted word); the `cmd` is code the checkout chose to run on that host, so read it first; `lanes --check` flags a project with none. Work that can run on Linux belongs on the `linux` lane, Windows builds on `windows`, and only native front-end work stays on `mac`; a `mac` lane needs a `reason`. A project with no lanes line in the SessionStart message should get them declared.
+Declare each check in the `lanes` object of `.clean-development.json` with the host kind that runs it (`linux`, `windows` or `mac`) and its command. Run `clean-development lanes` to see the exact command line for this machine and use it as printed (it already starts in the project directory and carries the command as one quoted word); the `cmd` is code the checkout chose to run on that host, so read it first; `lanes --check` flags a project with none. Work that can run on Linux belongs on the `linux` lane, Windows builds on `windows`, and only native front-end work stays on `mac`; a `mac` lane needs a `reason`.
+
+Offer to add lanes only when the SessionStart line says `lanes: none declared`. Otherwise do nothing unless the user asks: a line without a lanes part can mean that the project has no project file or has opted out. Never add the file to a repository that is not the user's.
+
+`clean-development init --write` creates `.clean-development.json` and leaves an existing file unchanged. A short valid file:
+
+```json
+{
+  "schemaVersion": 2,
+  "lanes": {
+    "test": {"host": "linux", "cmd": "npm test"}
+  }
+}
+```
 
 ## Report and cleanup
 
@@ -47,10 +58,18 @@ Declare each check in the `lanes` object of `.clean-development.json` with the h
 - `clean-development cleanup --apply <id> [--skip N,...] --project <dir>` rescans the project and moves approved items to the volume Trash with `MANIFEST.txt`. It exits 3 without moving items when the list changes. `--json` records the original paths and Trash destinations. Restore a linked Git worktree with `git -C "<repository>" worktree move "<Trash destination>" "<original path>"`.
 - Cleanup and report take one machine-wide lock: exit 75 `busy` means another run is working. Skip it; do not wait, retry or run your own scan.
 
+## What cleanup can offer
+
+Cleanup looks for worktrees and jobs only at `$CLEAN_DEV_WORK/worktrees/<repo>/<task>` and `$CLEAN_DEV_WORK/jobs/<repo>/<task>`, where `<repo>` is the name of the project folder. With `--project` it also offers the project's declared `buildDirs` and `depDirs`, but only those that resolve into a cache root.
+
+- A worktree must be clean and merged.
+- A finished job needs an empty file `.done` in its own task folder. Never put `.done` in the `<repo>` folder above it: that marks all jobs of the project as one finished item.
+- Anything changed within the last 24 hours is left out, and adding `.done` counts as a change.
+
 ## When to run cleanup
 
 Run cleanup only for your own project, with `--project <dir>`, and only at a milestone close or a hand-over. Never run it at the start of a chat, on a schedule, or because the drive looks full; the SessionStart line does not offer it. One cleanup runs at a time machine-wide: exit 75 (busy) means skip it, never retry in a loop. Never run it alongside a mass `rm -rf` or another big sweep of the same drive.
 
-Review the list yourself, `--skip` anything that is evidence, unfinished work or not clearly yours, then run `--apply <id>` and report what moved in one line. Items go to the volume Trash and stay restorable; never empty the Trash. Space returns only when the user empties it.
+Show the user the list and ask. Run `--apply <id>` only after the user's yes, with `--skip` for anything that is evidence, unfinished or not clearly the project's. Then report what moved. A machine's own instructions may say that no question is needed. Items go to the volume Trash and stay restorable; never empty the Trash. Space returns only when the user empties it.
 
-At a milestone close, stop your VMs and simulators after their job, delete your throwaway guests, and remove your own merged worktrees, finished job and build output and scratch that can be rebuilt; keep evidence and unfinished work. Then move the rest of your project's eligible candidates to the Trash with `--apply`, skipping anything you are unsure of, and report the moved list.
+Worktrees, jobs and declared build folders go through cleanup only: preview, then apply. Do not remove them by hand, because that skips the merged-and-clean check, the keep marker, the ignored names and the manifest. You may remove your own session scratch in `$TMPDIR` directly. Never remove a folder with `.clean-development-keep` by hand either. If cleanup does not offer a folder, leave it and tell the user.
