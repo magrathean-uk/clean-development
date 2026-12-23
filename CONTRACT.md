@@ -1,95 +1,323 @@
 # Clean Development contract
 
-This is the public surface for 2.x. Paths below are relative to this package unless they start with `~`. The runtime needs Node.js 20.12 or later. Deployment targets configured macOS workstations, with Claude Code and Codex hooks and environment routing for OpenCode.
+This is contract 3, the public interface of Clean Development. A release number is a date and says nothing about compatibility; the number of this contract does (see [Compatibility](#compatibility)). Paths are relative to this package unless they start with `~`.
 
-The contract covers command forms, flag meanings, exit codes, JSON fields, routing variables, project schema v2, hook output and installation paths. Legacy schema v1 remains readable. Version 2 narrows cleanup authority and changes worktree recovery. Run a new preview after upgrading.
+The contract covers command forms, flag meanings, exit codes, JSON fields, exported and user variables, policy keys, project schema v2, hook output and installation paths. The wording of text output and messages can change; scripts use the exit codes and `--json`.
+
+The tool runs on macOS workstations with Node.js 20.12 or later. Claude Code and Codex get a hook, OpenCode gets the environment routing. Run a new preview after upgrading.
 
 ## CLI usage
 
 ```text
 Usage: clean-development <command>
+
+Only cleanup --apply moves anything, and only to the Trash of the same drive. Nothing is deleted.
+Only init --write and layout --write-readmes write files for you.
+
   report [--json] [--check]
+      Show free space, cache sizes and routing problems. --check: no sizes, exit 1 if there are problems.
   cleanup [--json] [--project DIR]
+      List the finished worktrees and jobs, and with --project the declared build folders, that can go to the Trash.
   cleanup --apply <id> [--skip N,...] [--project DIR] [--json]
+      Move the items of that list, given its id, except the rows to skip.
   init [--write] [DIR]
+      Show a project file (.clean-development.json) for DIR or this project. --write: create it.
   lanes [--check] [--json] [--project DIR]
+      Show on which kind of host each check of the project runs, and the command. It runs none of them.
   layout --check [--json]
+      Compare the folders under the dev roots with the layout in storage.conf, exit 1 if they differ.
   layout --write-readmes
+      Write the README.md of each dev root from that layout.
   hook <session-start|stop|session-end> <claude|codex>
+      Print the context line for an agent session. The installed hooks call this.
   version
+      Print the version.
   help | --help | -h
+      Print this text.
+
+Guide: https://github.com/magrathean-uk/clean-development/blob/main/docs/usage.md
 ```
 
-No arguments, or any help alias anywhere in the arguments, prints usage before validation or policy reads. Unknown commands and unsupported arguments fail, except that the hook form ignores trailing arguments. The hook form remains shipped and is used by the installed shim.
+- No arguments, or a help alias anywhere in the arguments, prints this text before anything is validated or read.
+- Unknown commands and unsupported arguments fail. Only the hook form ignores trailing arguments.
+- An option that takes a value is refused when it is repeated. `--` ends the options of `init` before a directory that begins with a hyphen.
+- `--skip` is valid only with `--apply`. It takes unique, positive row numbers of that list, separated by commas.
+- `layout` needs exactly one of its two flags; `--json` goes with `--check` only.
+- Results go to stdout; progress, refusals and errors go to stderr. Text output shows control, line-break and bidirectional characters in names as `\u000a` and so on.
 
-Report inventories both roots, drive free bytes, escaped caches and routing errors. Its check flag checks routing and policy only, with empty drives, roots and caches arrays. The check exits 1 when the environment is not loaded in the calling shell (`DEVCACHE` is unset or empty), and when the drive is attached but its cache folder cannot be used. A drive that is away is a normal state. All full-report size walks share the `CLEAN_DEV_REPORT_BUDGET_S` deadline. When it expires, the affected paths have `bytes: null` and `error: "incomplete: report time budget reached"`. Completed measurements retain their counts and sizes. Entries that access rules forbid reading are left out of a size, which then carries `error: "incomplete: <N> entries could not be read"`; entries that vanish during the walk are ignored. A linked cache root is measured at its target and labelled with the configured path. A full report with incomplete measurements still exits 0. The budget is cooperative and cannot interrupt a blocked filesystem call.
+## Report
 
-Cleanup previews candidate folders. Apply rescans with the same scope and approves only a complete list with the same ID. Skip values are unique positive row numbers within that list, comma-separated and valid only with apply. An option that takes a value is refused when it is repeated. Worktree candidates must be clean and merged; locked worktrees and worktrees with submodules are left out. A scoped worktree must share the target checkout's Git common directory. The primary checkout must either be in the configured repository roots or be the explicitly scoped project. Jobs must carry `.done` and their repository name must have unambiguous ownership. A `.done` file on the repository's jobs folder offers that folder only when every job in it carries `.done` too. Worktrees, jobs and declared folders that are left out get a line in `skipped` with the reason, unless their path holds an ignored name. A job without `.done` is unfinished work and gets no line. Scoped cleanup can also offer build and dependency folders declared by a valid project configuration and resolving to a configured cache. Git-related checkout declarations are checked for opt-out. Another owner's overlapping claim or unreadable declaration can protect a folder. Unknown-owner cache and scratch folders are ineligible in both modes.
+A full report measures the two cache roots, known cache folders outside them and old agent folders, and gives the free space of both drives. `--check` checks routing, policy and layout entries only: it takes no lock, measures nothing and returns empty `drives`, `roots` and `caches`, with `sessions` null.
 
-Items are moved to the Trash on their own volume. The synced `MANIFEST.txt` records original paths. Apply text and JSON supply the original path, Trash destination and manifest for completed moves, including when a later row fails. Apply text distinguishes an empty list from items skipped by request. Linked worktrees use Git's native move, which keeps their registration. To restore a worktree, move it back with `git worktree move`, then verify it with `git status` at its restored path. Git can refuse an unsupported checkout. Cleanup applies no repository-wide pruning.
+`--check` exits 1 when `routing` or `errors` is not empty. Warnings never change an exit code. A full report exits 0, whatever it finds. A drive that is away is a normal state.
 
-Cleanup and full reports hold a machine-wide `flock` on `scan.lock` in the state folder for the life of the process. When the lock is busy or `/usr/bin/lockf` is unavailable, they exit 75. `report --check` is lock-free. On macOS, cleanup and full reports run once under `/usr/sbin/taskpolicy -b` when available. The parent process relays output, status and SIGINT, SIGTERM and SIGHUP, and exits 128 plus the signal number if the child dies to a signal.
+`errors` holds the errors of the policy and of its layout entries. `warnings` holds, in this order:
 
-The cleanup preview has a cooperative `CLEAN_DEV_CLEANUP_BUDGET_S` time budget, default 300 seconds. After sorting, overlap checks and hashing, an expired scan reports `incomplete: time budget reached` with no items or ID. Apply can spend additional time on the final per-item checks after the rescan. A candidate with more than 500,000 entries or taking over 60 seconds to measure is skipped, as is any candidate containing a path skipped in the same run.
+1. The shell was started in another mode or with another cache root than the one selected now.
+2. A session ID is set but rejected. Its value is not shown.
+3. The shell loaded `env.zsh` of another release than the command's.
+4. The policy file is missing or has no settings, or sets a key that no longer limits anything.
+5. Rows of the agent-home inventory that cannot be read.
 
-Lanes (2.2) declare which host kind runs each of a project's checks. `lanes` prints each lane of the project (`--project DIR`, default the working directory's Git top level, else the working directory) as check name, host, the command line and any fallbacks, or the JSON fields `project`, `file`, `present`, `errors`, `laneErrors`, `lanes` (each with `name`, `host`, `cmd`, optional `reason`, `runner`, `command`, `fallbacks`), `runnersFile` and `runnersNote`. It is read-only, takes no lock and never executes a command. The project file and the runners file are read only after `lstat` shows a regular file of under 64 KiB, opened without blocking or following a link; a pipe, device, symlink or larger file is a file error (the runners file then counts as unreadable). The command line is `cd <project directory> && ` followed by the first runner prefix for the lane's host from `$XDG_CONFIG_HOME/clean-development/runners.json` (default `~/.config/clean-development/runners.json`; shape `{"linux": [prefix, ...fallbacks], "windows": [...], "mac": [...]}`); later prefixes are the fallbacks. In a prefix `{project}` is replaced by the project directory's basename with every character outside `[A-Za-z0-9._-]` changed to `-` (a name starting with `-` or `.`, or equal to `clean`, `du`, `box`, `port` or `help`, gets a `p-` prefix), and `{cmd}` by the lane's `cmd` as one single-quoted POSIX shell word; a prefix without `{cmd}` gets the quoted `cmd` appended after a space, and a prefix with `{cmd}` anywhere but as a word of its own (for example inside quotes) is ignored. Substitution is one pass, so a `{project}` inside `cmd` stays literal. Typical prefixes: `hostman-run {project} -- bash -c {cmd}` and `win-run {project} -- {cmd}`. A runners file with another shape, an unknown host or an entry that is not a list gets a note in `runnersNote`. A missing, unreadable or incomplete runners file, or a host without prefixes, prints `cd <project directory> && <cmd>` and says no runner is configured. A lane's `cmd` is code the checkout chose to run on the selected host. Diagnostics have control characters removed. The JSON fields `runnersFile` and `runnersNote` (null when the file is usable) are present on every path, including a missing or unreadable project file. `lanes --check` prints one finding per line and exits 1 when there is no `.clean-development.json`, no `lanes`, any lane problem (including a mac lane without a reason) or any other file error; it exits 0 with no output otherwise. With `--json` it prints `project`, `ok` and `findings`.
+`routing` holds one row for each variable or folder with a problem:
 
-Initialisation previews schema v2 or writes a new configuration exclusively. `--` ends option parsing before a directory beginning with a hyphen. Version prints the release number. Layout needs exactly one of its flags. `--json` is valid only with `--check`.
+| Row | Problem |
+| --- | --- |
+| DEVCACHE, no value | `env.zsh` is not loaded in this shell. |
+| EXTERNAL_CACHE or INTERNAL_ROOT | The drive is attached but its cache folder cannot be used, or the selected root itself cannot be used. |
+| A routed variable | Its value lies outside the selected root, from an outdated shell or set outside `env.zsh`; or its folder is no folder, a broken link, not writable or impossible to create. A missing folder that can be created is no problem. |
+| CLEAN_DEV_SCRATCH, CLEAN_DEV_BUILDS, TMPDIR | In an agent shell, the value is not this session's own folder. |
+| CLEAN_DEV_WORK | The work root has changed since the shell started, or none is usable now. |
 
-Report also reads the final inventory written by the agent-home refresh to `~/dev/machine/state/clean-development/homes.txt`. Each line has the form `home <path> <claude|codex> <version|absent|disabled> <hook12> <skill12> [running-older]`, with the final marker optional. This is the line format read by 0.8.0. Paths can contain spaces. Hashes are 12 lowercase hexadecimal digits or `-` when missing. Numbered profiles report the plugin version selected for a new session. The `agent homes` text section counts versions matching the active runtime and lists every differing home, including absent and disabled entries, plus homes marked `running-older`. That marker means an older shared folder with different skill text remains available to running sessions. The inventory records the state at refresh time. Missing inventory yields an empty homes array and no section. Home version drift leaves report --check exit codes unchanged. The check reads the inventory without sizing storage.
+The report asks for access rights and writes nothing except the scan lock.
+
+### Measurements
+
+- `bytes` is the sum of the file lengths and `allocated` the space on the drive, with a hard-linked file counted once. APFS clones count in full. Text output shows `allocated`.
+- All measurements share the time budget `CLEAN_DEV_REPORT_BUDGET_S`. Caches outside the roots come first, then old agent folders, the internal root and the external root. Each may use an equal share of the time that is left.
+- When the time runs out, `error` is `incomplete: report time budget reached`. The size is then a lower bound without `newest`, or `bytes` is null when nothing was counted.
+- Entries that access rules hide give `incomplete: <N> entries could not be read`, and the size is a lower bound. Entries that vanish during the walk are ignored.
+- The budget cannot interrupt a file system call that is blocked.
+
+### Old agent folders
+
+`sessions` adds up the folders `scratch/<key>` and `builds/<key>` of both cache roots that belong to an agent session and in which nothing has changed for 14 days. `count` counts folders, so one session can count twice. `oldest` is the last change of the one unchanged longest, in milliseconds, or null. The folders of the calling session do not count. Cleanup never offers these folders, because nothing proves that a session has ended.
+
+### Agent homes
+
+`homes` comes from the optional file `~/dev/machine/state/clean-development/homes.txt`. Nothing in this package writes that file; without it the list is empty. Each line has the form `home <path> <claude|codex> <version|absent|disabled> <hook12> <skill12> [running-older]`, where the hashes are 12 lowercase hexadecimal digits or `-`. An invalid row is left out with a warning. Another version in a home does not change an exit code.
+
+## Cleanup
+
+`cleanup` is a preview and moves nothing. `cleanup --apply <id>` scans again with the same scope and moves the items only when the new list is complete and has the same ID. The scope is `--project DIR`, or every project that cleanup finds. `DIR` can also name a primary checkout outside the repository folders. When it is no folder, the list is empty and says so.
+
+### What it searches
+
+Repositories are the folders and links directly in `~/dev/source`, which always counts, and in the folders named in `DEV_REPO_DIRS`. Cleanup reads their opt-outs and declarations there and never offers a primary checkout.
+
+Worktrees and jobs are searched in every existing work folder: the current work root and the earlier ones (see [Storage selection](#storage-selection)). Declared folders are searched only with `--project`.
+
+| Kind | Place | Conditions |
+| --- | --- | --- |
+| a | `<work folder>/worktrees/<group>/<name>` | A linked Git worktree of a known primary checkout. No uncommitted or untracked files, every commit in the default branch, not locked, no submodules. |
+| b | `<work folder>/jobs/<repository>/<job>` | A regular file `.done` in the job folder, and one known repository with that name. `.done` on the `<repository>` folder offers it whole, and only when every job in it is finished. |
+| c | A folder in `buildDirs` or `depDirs` of the selected project | It resolves into a cache root and is not empty. No other project declares it or something in or above it. |
+
+- The default branch is `refs/remotes/origin/HEAD` when it is recorded, otherwise the only local `main` or `master`. A squash or rebase merge does not count as merged.
+- Repository names are compared without regard to letter case. Two checkouts with one Git folder are one repository; two clones with the same name make their jobs ambiguous. With `--project`, the names are those that the project's checkouts have in the repository folders.
+- The reason for a worktree names up to three files that Git ignores and the project does not declare. They go to the Trash with the worktree.
+
+### What it leaves out
+
+Everything that changed within the last 24 hours is left out. For a worktree, a commit or a staged file counts as a change. A folder that is left out gets a line in `skipped` with the reason, except a job without `.done`, an empty or missing declared folder and anything with an ignored name in its path.
+
+| Left out | Rule |
+| --- | --- |
+| A project's worktrees and jobs | A checkout of the repository has `enabled: false` or an invalid project file. |
+| All worktrees and jobs | A folder in `DEV_REPO_DIRS` is missing, a repository or worktree folder cannot be read, or the target of a repository link is missing. |
+| All declared folders | One of these folders, or the project file of another project, could not be read and might declare the same folder. |
+| Protected folders | In, above or below a folder with a file `.clean-development-keep`; in or above a `keep` folder of the layout. |
+| Ignored names | The folder contains a name that `DEV_IGNORE` or `DEV_EXTERNAL_IGNORE` matches. The line gives a pattern with `*`, never a name. |
+| Folders in use | This shell's own scratch and build folders, and whatever holds the working directory. |
+| Shared folders | A cache root, its main folders, the folders that `env.zsh` shares between projects, and the folders of agent sessions, even when a project declares them. |
+| Unproven declarations | A declared folder reached through a link that the repository stores in Git, or one that is or holds Git data. |
+| Folders with a linked Git worktree | Any item that contains one, and a job or declared folder that is one. |
+
+Cache and scratch folders that no project declares are never offered. While the policy or its layout entries are invalid, cleanup refuses with exit 2.
+
+### Limits
+
+`CLEAN_DEV_CLEANUP_BUDGET_S` limits the whole scan, `CLEAN_DEV_CLEANUP_ITEM_BUDGET_S` and `CLEAN_DEV_CLEANUP_MAX_ENTRIES` one folder. Every folder first gets a short look, which settles the ordinary ones. The slow ones then get the full limit one after the other, until a tenth of the time is left. A folder over a limit, or without time left, is left out, and so is every folder that contains it.
+
+A scan that runs out of time exits 0 with `incomplete: true`, no `items` and `id` null. `measured` then holds the rows that were ready, for information only. Such a run can never be approved.
+
+### Apply
+
+Before each move, apply checks the item again: ownership, the state of a worktree, keep markers and `keep` folders, ignored names, and the fingerprint (bytes, entry count and newest change). An item that fails a check stays where it is and gets a row in `failed`. The other items still move.
+
+Items go to a new folder `clean-development-<UTC time>-<random>` in the Trash of their own volume: `~/.Trash`, or `.Trashes/<uid>` on another drive. That Trash folder must belong to the user and must not be writable by others, unless the drive keeps no permissions. Nothing is copied to another volume. A Trash that cannot be used is reported once, and its later items are not tried.
+
+The new folder holds `MANIFEST.txt`. Lines that begin with `# ` explain it; the other columns are separated by tabs:
+
+| Line | Columns | Written |
+| --- | --- | --- |
+| `move` | original path and name in this folder as JSON strings, kind, bytes, reason | After all checks, directly before the move |
+| `moved` | the same name | Directly after the move |
+
+Each line is synced to the drive. A `move` line without its `moved` line means that the run was stopped or could not tell the outcome: look in both places. The path of the manifest is printed on stderr before the first move, also when the run is stopped later.
+
+Linked worktrees move with `git worktree move`, so Git still knows them. In the place of a declared folder apply leaves an empty folder with the same permissions, so that the project's link keeps working. To restore an item:
+
+| Kind | Command |
+| --- | --- |
+| a | `git -C "<Trash path>" worktree move "<Trash path>" "<original path>"` |
+| b | `mv "<Trash path>" "<original path>"` |
+| c | `rmdir "<original path>"`, then `mv "<Trash path>" "<original path>"` |
+
+A worktree that a release before 2.0 moved may have lost its registration. The command can then fail; add the worktree again with `git worktree add` for its branch.
+
+One gap remains. A file, a keep marker or an ignored name that is written after the last read of its folder and before the move goes to the Trash with the item, where it can be recovered. Closing the gap would need every writer to coordinate with apply.
+
+### Scan lock
+
+Cleanup and full reports hold one lock for the whole machine as long as they run: a kernel lock on `~/dev/machine/state/clean-development/scan.lock`, taken with `/usr/bin/lockf`. The tool needs a `lockf` that accepts a file descriptor. When another run holds the lock, the command exits 75 at once and names that process if it can. When the lock cannot be taken at all, it exits 2. It never runs unlocked. The text in the file only serves that message; the kernel lock is the only proof.
+
+On macOS both commands run themselves once under `/usr/sbin/taskpolicy -b`, when it is there. The first process passes on output, exit code, SIGINT, SIGTERM and SIGHUP. When a signal ends the run, it exits with 128 plus the signal number. A working process that waits for a drive that has stopped answering cannot end. The first process then exits with the same number after two seconds, or soon after a second signal, and the other one holds the lock until the drive answers.
+
+## Lanes
+
+A lane says which kind of host runs one of a project's checks. `lanes` prints the command line for each lane and runs nothing. The project is `--project DIR`, or the nearest folder upwards with `.git`, or the working directory. A lane's `cmd` is code that the checkout chose, so read it before you run it.
+
+This machine's runners are in `$XDG_CONFIG_HOME/clean-development/runners.json`, by default `~/.config/clean-development/runners.json`:
+
+```json
+{"linux": ["linux-run {project} -- bash -c {cmd}"], "windows": ["windows-run {project} -- {cmd}"]}
+```
+
+Each host (`linux`, `windows`, `mac`) has a list of prefixes. The first gives the command line and the others are the fallbacks.
+
+- A prefix is plain words. A quote, a backslash, `$` or a backtick makes it invalid.
+- `{project}` becomes the name of the project folder, limited to letters, digits, dot, underscore and hyphen. A name that begins with a dot or hyphen, or is `clean`, `du`, `box`, `port` or `help`, gets the prefix `p-`.
+- `{cmd}` must be a word of its own. It becomes the lane's command as one quoted shell word, so the local shell never interprets it. Without `{cmd}` the command is added at the end.
+
+| Runner for the host | Command line |
+| --- | --- |
+| A usable prefix | `cd <project> && <prefix with the command>` |
+| None configured, or a `mac` lane without a usable one | `cd <project> && eval '<cmd>'`, which runs on this machine, and a note |
+| A `linux` or `windows` lane, when the runners file cannot be used, rejects every prefix for that host, or has an unknown host and no entry for this one | None: `command` is null and `runnersNote` says why |
+
+`runnersNote` is null when the file is usable. It names each rejected prefix by host and number, unknown hosts and entries that are not lists. Both files are read only when they are regular files under 64 KiB, never through a link.
+
+`lanes --check` prints one line for each problem and exits 1 when there is no project file, no lane or any error in the file. It exits 0 without output otherwise. A project path with control or bidirectional characters is an error, because no command line can show it safely.
+
+## Project file commands
+
+`init` prints a project file for `DIR`, or for the project that contains the working directory. `init --write` creates it with the user's usual permissions and never replaces a file. With a `DIR` below the top of a repository it says that the other commands read the file at the top.
+
+| Existing file | `init` | `init --write` |
+| --- | --- | --- |
+| None | Prints schema v2 with the detected `buildDirs` and `depDirs`, exit 0 | Writes it, exit 0 |
+| Valid, v1 or v2 | Prints its settings as v2 and names the keys it leaves out, exit 0 | Keeps the file, exit 1 |
+| Not valid | Names the errors, prints nothing on stdout, exit 1 | The same |
+
+To update a v1 file, run `init` and replace the file with what it prints.
 
 ## Installer usage
 
 ```text
-usage: install.sh [--dry-run] [--config [--replace-config]] [--record-dir DIR] | --recover TRANSACTION_ID [--accept-current] | --rollback TRANSACTION_ID
+usage: install.sh [--dry-run] [--config [--replace-config]] [--harness claude|codex]... [--record-dir DIR] | --recover TRANSACTION_ID [--accept-current] | --rollback TRANSACTION_ID
 ```
 
-Installer help aliases are `--help` and `-h`. Dry run validates and prints a plan without writing. Config installs the environment and a missing policy; replace-config deliberately replaces policy and requires config. Record-dir replaces the default rollback-record directory and may be relative to the working directory. Recover restores an unfinished transaction; accept-current requires recover and preserves reviewed conflicting edits. A file whose folder has become unsafe or whose backup is missing or damaged is a conflict too: the other files are restored, the run exits 1 with the reason, and accept-current then leaves that file as it is. Rollback restores a committed transaction, newest first: it is refused, with no file changed, while a later install is committed or unfinished. Files whose bytes and mode an install left as they were are neither written nor restored. Recover excludes install options; rollback excludes install and recovery options. Existing immutable runtime bytes are never replaced.
+`--help` and `-h` print this line. `install.sh` finds a Node.js and starts `installer.mjs`. Neither runs as root, and nothing is changed when they refuse.
+
+| Flag | Effect |
+| --- | --- |
+| `--dry-run` | Checks everything and prints the plan. It writes nothing and also works while an earlier transaction is unfinished. |
+| `--config` | Also installs `env.zsh`, and `storage.conf` when there is none. |
+| `--replace-config` | With `--config`: replaces an existing `storage.conf`. |
+| `--harness` | Installs the hook only for the named harness and creates its settings folder when it is missing. It may be given twice. Without it, a harness gets the hook when its settings folder exists. |
+| `--record-dir` | Folder for the rollback record, relative to the working directory if it is not absolute. |
+| `--recover` | Finishes an install or rollback that stopped half way, by putting the earlier files back. |
+| `--accept-current` | With `--recover`: leaves the files in conflict as they are. |
+| `--rollback` | Puts back what a committed install replaced. The newest install goes first: a rollback below a later install that is committed or unfinished is refused. It is also refused when the folder of the previous release is missing. |
+
+`--recover` takes no install option, and `--rollback` takes no other option.
+
+- An unfinished transaction, or a receipt that cannot be read, blocks the next install.
+- A release folder is never changed or replaced. An installed release of the same version with other contents makes the installer refuse.
+- Files whose bytes and mode stay as they were are neither written nor restored.
+- A replaced file with local changes is kept as a backup beside the receipt, and a note names it.
+- A failed install puts the earlier files back and says whether anything is left to do.
+
+A file that was changed after the install is treated like this by a rollback or recovery:
+
+| File | Treatment |
+| --- | --- |
+| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was customised, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number with more than 15 digits, or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
+| `storage.conf` | Stays as it is and is listed in `preserved`. |
+| Every other file | A conflict: it stays as it is. So does a file whose folder has become unsafe or whose backup is missing or damaged. |
+
+The other files are restored. While there are conflicts, the status is `recovery-required` and the exit code 1. The hook shim stays while a settings file in conflict, or the one in `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, still calls it. After a rollback a note names the keys of `storage.conf` that the older release refuses.
 
 ## Exit codes
 
 | Code | Cause |
 | --- | --- |
-| 0 | Successful CLI operation, preview or help; hook events, including ignored events. Installer completed, previewed or returned a recovery result; inspect its status for preserved conflicts. |
-| 1 | Report check found routing or policy errors; lanes check found findings; layout check found findings; init refused an existing configuration; cleanup apply had item or manifest failures. Installer preflight, topology, lock, publication or transaction failure; installer launcher cannot find a supported Node. |
-| 2 | Unknown CLI command, invalid arguments, invalid cleanup policy or layout, invalid policy or layout entries for layout, or another caught CLI exception. Installer option errors. |
-| 3 | Cleanup apply refused a missing list ID, an incomplete rescan, or a rescan whose ID differs; no moves. |
-| 75 | Busy: cleanup or report found another run holding the machine-wide lock, or could not take it (1.1.2); nothing was done. |
-| 127 | Runtime CLI launcher cannot find a supported Node. |
+| 0 | Successful operation, preview or help, including a full report and an incomplete preview. Every hook event. Installer: installed, previewed, `rolled-back` or `recovered-preserving-conflicts`. |
+| 1 | Findings: report check with a routing or policy problem, lanes check, layout check. init kept an existing file, or the file is not valid. A README or dev root was left alone and needs the user. Cleanup apply had an item or manifest failure. Installer: any refusal or failure, `recovery-required`, or no supported Node.js. |
+| 2 | Unknown command or invalid arguments, a folder for init or lanes that does not exist, an invalid policy or layout for cleanup and layout, a README that could not be written, a scan lock that cannot be taken, or another unexpected error. Installer: option errors only. |
+| 3 | Cleanup apply refused a missing list ID, a missing or empty storage.conf, an incomplete rescan, or a rescan with another ID; no moves. |
+| 75 | Busy: another cleanup or full report holds the scan lock; nothing was done. |
+| 127 | The command found no supported Node.js. |
 
-The hook launcher exits successfully when Node is unavailable, with a diagnostic on stderr. Installer recovery can exit successfully while reporting recovery-required; the status must be read before retrying. Correct the reported cause before a retry. A repeated init write retains the original file; repeated rollback refuses an already rolled-back transaction.
+A run that a signal ends exits with 128 plus the signal number. The hook exits 0 even when no Node.js is found and then says so on stderr.
 
 ## JSON fields
 
-Each row lists all fields of that object. A question mark means the field is present only on that branch. Arrays can be empty. Measurements use bytes, entry counts and newest mtime/ctime in milliseconds; unavailable sizes and free space are null.
+Each row lists all fields of that object. A question mark means that the field is there only in some cases. Arrays can be empty. Sizes are in bytes and times in milliseconds.
 
 | Object | Fields |
 | --- | --- |
-| report | mode, root, reason?, drives, roots, routing, caches, homes, errors |
-| home | path, harness, version, hook, skill, runningOlder, restartReason |
-| drive | name, path, free |
-| measurement | path, bytes, count?, newest?, error? |
+| report | mode, root, work, reason?, drives, roots, routing, caches, sessions, homes, warnings, errors |
+| drive | name, path, free, mounted |
+| measurement | name?, path, target?, without?, bytes, allocated?, count?, newest?, error? |
+| sessions | count, bytes, allocated, oldest, error? |
 | routing | name, value, reason |
-| preview | mode, root, items, skipped, id, incomplete? |
-| item | path, kind, reason, bytes, count, newest |
-| apply | status, moved, bytes, failed, volumes |
-| moved | path, kind, reason, bytes, count, newest, destination, manifest |
+| home | path, harness, version, hook, skill, runningOlder, restartReason |
+| preview | mode, root, work, items, skipped, warnings, id, incomplete?, measured? |
+| item | path, kind, reason, bytes, allocated, count, newest |
+| apply | status, moved, bytes, allocated, failed, volumes |
+| moved | path, kind, reason, bytes, allocated, count, newest, destination, manifest |
 | failed | path, error |
-| volume | path, bytes, free |
+| volume | path, bytes, allocated, free |
 | refused | status, error |
 | layout | roots, findings, info, notes |
 | layout-root | name, path, checked |
 | layout-finding | kind, path, detail |
+| lanes | project, file, present, errors, laneErrors, lanes, runnersFile, runnersNote |
+| lane | name, host, cmd, reason?, runner, command, fallbacks |
+| lanes-check | project, ok, findings |
+| install-preview | status, version, digest, digestAlgorithm, runtime, files, policy, pending, notes |
+| pending | id, status, receipt, recover |
+| install | status, version, digest, digestAlgorithm, runtime, files, policy, receipt, rollbackRecord, mode, notes |
+| recovery | status, conflicts, preserved, notes, receipt |
 
-Report contains drive objects and measurement objects in roots and caches, routing rows for misrouted variables, and policy error strings. Its `reason` is present only in internal mode and says why the external cache is not in use. Preview is cleanup's read-only result: items are item objects, skipped holds diagnostics, and id is the 12-hex digest of the ordered list. An incomplete preview (1.1.2) has `incomplete: true`, no items and `id: null`. Item kinds `a`, `b` and `c` mean merged clean worktree, completed job and project claim. Apply returns moved, failed and volume rows; bytes totals successful moves. Refused is the apply refusal object, printed on stderr even with JSON requested. A missing apply ID, argument errors and policy exceptions print text on stderr instead of JSON.
+- **report**: `work` is the work root or null. `reason` is there only in internal mode and says why the external cache is not used. `free` is null when it is unknown, and `mounted` says whether the drive is attached. `caches` and `roots` hold measurements; `name` is there only in `roots`, `target` when a known cache folder is a link, and `without` when the folder holds a cache root, which its size leaves out.
+- **home**: `version` is a release, `absent` or `disabled`. `restartReason` is `skill-text`, `none` or `unknown`.
+- **preview**: `work` holds the work folders that were searched. `skipped` and `warnings` hold sentences. `id` is 12 hexadecimal digits, also for an empty list. `measured` holds items.
+- **item**: `kind` is `a` (Git worktree), `b` (finished job) or `c` (declared folder). `newest` includes the Git files of a worktree.
+- **apply**: `bytes` and `allocated` add up the moved items. A row in `failed` can also name the manifest, or a declared folder that moved without an empty folder in its place.
+- **refused** goes to stderr. A missing list ID, argument errors and an invalid policy give plain text there instead.
+- **layout**: findings are `unknown-entry`, `stray-repo`, `oversize`, `idle-work` and `readme-drift`; info entries are `compat-link`. A root that was not looked at has `checked` false.
+- **pending** is null when nothing is unfinished. `recover` is the complete command, or null when the receipt cannot be read.
+- **notes** of the installer are sentences, which are printed on stderr as well.
 
-Layout is the check's result: roots holds layout-root objects (name internal or external, checked false when skipped), findings and info hold layout-finding objects, and notes holds diagnostic strings. Finding kinds are unknown-entry, stray-repo, oversize, idle-work and readme-drift; the info kind is compat-link.
+## Storage selection
 
-Report's homes array holds home objects. `harness` is claude or codex, `version` is the next-session release, absent or disabled, and `hook` and `skill` are the recorded hashes. `runningOlder` is a boolean that reflects the `running-older` inventory marker. `restartReason` is `skill-text` or `none` when recorded in `~/dev/machine/state/clean-development/homes-restarts.json`. The sidecar stores the SHA-256 of the exact inventory bytes and one reason per row in inventory order. A missing, stale or invalid sidecar yields `unknown` and leaves the report's exit status unchanged. Report also accepts inventory rows written by 1.0.0 before the next home refresh.
+`env.zsh` and the command apply the same rules. Each shell and each command decides for itself. The external cache is used when all of this holds; otherwise the internal cache is, and that is no error:
+
+1. The policy is valid.
+2. The volume is mounted: the mount point lies on another device than its parent folder, and `EXTERNAL_CACHE` on the device of the mount point.
+3. `EXTERNAL_CACHE` is an existing, writable folder, with no link between the mount point and it.
+4. When `EXTERNAL_VOLUME_ID` is set, the first line of the regular file `.clean-development-volume` in `EXTERNAL_CACHE` is exactly that value. Without the key, the name of the volume is the only check.
+5. The probe file `.clean-development-probe` in `EXTERNAL_CACHE` opens for writing.
+
+`env.zsh` creates the probe file and never changes its content. It does not open the file in inspection mode, in a root shell, or below a shell that already uses the same external cache. The command only opens a probe file that exists. A link or folder in its place counts as not writable. The installer tests with a temporary file of its own and creates a missing `EXTERNAL_CACHE`, unless `EXTERNAL_VOLUME_ID` is set.
+
+Bash 3.2 cannot compare devices without starting a process. In Bash the mount check needs a real `.fseventsd` folder at the top of the volume, or a parent shell that already uses the same external cache. Known limit, in Bash only: a leftover folder with a real `.fseventsd`, or one that took the place of the volume after the parent shell started, passes as the volume.
+
+The work root holds worktrees and jobs. The first folder in this order that is usable is the work root:
+
+| Mode | With DEV_EXTERNAL | Without it |
+| --- | --- | --- |
+| External | `DEV_EXTERNAL/work`, then `~/dev/work` | The parent of `LAB_ROOT` if it lies below the mount point, then `EXTERNAL_ROOT`, then `~/dev/work` |
+| Internal | `~/dev/work` | `~/dev/work` |
+
+A usable folder is real and writable, and no link lies between the mount point, or the home folder, and it. `env.zsh` creates a missing `work` folder. Cleanup and the layout check also search the earlier work folders: all folders of this table that exist and are usable, and `~/dev/machine`. Those on the drive count in external mode only.
 
 ## Routing exports
 
-Notation: H is HOME, M is H/dev/machine, R is the selected cache root, K is the agent key or shell, W is the selected work root, V is the release version. R is the configured external cache when mounted and writable, otherwise the internal cache (default M/cache). Mounted means the mount point lies on a different device from its parent and the cache on the mount point's device; the runtime and env.zsh under zsh check this, and the GUI feeders evaluate env.zsh in zsh. Bash 3.2 has no fork-free stat, so env.zsh sourced by Bash accepts a mount point that holds a real `.fseventsd` folder instead: a stale mount directory on its parent's device that holds a real `.fseventsd` and a writable cache folder is routed as external in Bash only. This is a known limit. W prefers the writable parent of LAB_ROOT below the mounted volume, then EXTERNAL_ROOT, otherwise M; when storage.conf sets DEV_EXTERNAL (1.1.0), W is instead DEV_EXTERNAL/work when R is the external cache, otherwise H/dev/work, created when missing outside inspection mode. Under either rule, when no candidate qualifies CLEAN_DEV_WORK is unset and clean-up and the layout check have no W. A W candidate qualifies only when it is writable and it and every folder between it and the mount point (or H) is a real directory, not a symlink; a missing work folder qualifies when its parent does. The runtime derives W from the current policy and mode in the same way and never from an inherited CLEAN_DEV_WORK. EXTERNAL_VOLUME, LAB_ROOT and MODELS_ROOT below are policy values. All variables env.zsh exports are listed, including host-path and loader markers.
+H is HOME, M is H/dev/machine, R is the selected cache root, K is the agent key or `shell`, W is the work root and V is the release. EXTERNAL_VOLUME, DEV_EXTERNAL, LAB_ROOT and MODELS_ROOT are values of the policy. The table lists every variable that `env.zsh` exports.
 
 | Variable | Value |
 | --- | --- |
@@ -98,7 +326,7 @@ Notation: H is HOME, M is H/dev/machine, R is the selected cache root, K is the 
 | CLEAN_DEV_VERSION | V |
 | CLEAN_DEV_MODE | external or internal |
 | CLEAN_DEV_STAMP | mode, R and agent key separated by pipes; terminal key empty |
-| CLEAN_DEV_WORK | W |
+| CLEAN_DEV_WORK | W; unset when no folder is usable |
 | CLEAN_DEV_LAYOUT_VARS | names of the layout variables exported, separated by spaces; empty without layout variables |
 | DEVCACHE | R |
 | CLEAN_DEV_SCRATCH | R/scratch/K; agents only |
@@ -108,7 +336,7 @@ Notation: H is HOME, M is H/dev/machine, R is the selected cache root, K is the 
 | CLEAN_DEVELOPMENT_ROOT | R |
 | CLEAN_DEVELOPMENT_CACHE_ROOT | R/deps |
 | CLEAN_DEVELOPMENT_BUILD_ROOT | R/builds |
-| DEVDRIVE | /Volumes/EXTERNAL_VOLUME/dev |
+| DEVDRIVE | DEV_EXTERNAL policy value; deprecated |
 | DEV_EXTERNAL | DEV_EXTERNAL policy value |
 | DEV_CACHE_VOLUME | /Volumes/EXTERNAL_VOLUME |
 | DEVLAB | LAB_ROOT |
@@ -136,15 +364,41 @@ Notation: H is HOME, M is H/dev/machine, R is the selected cache root, K is the 
 | PATH | M/bin prepended, duplicates and obsolete application-support bin removed |
 | DEV_ENV_LOADED | 1 |
 
-Layout entries add exports (1.1.0): each DEV_LAYOUT or DEV_EXTERNAL_LAYOUT entry that names a variable exports it as H/dev/folder or DEV_EXTERNAL/folder, whether or not the folder exists or the volume is mounted. Without such entries nothing more is exported.
+DEVDRIVE, DEV_CACHE_VOLUME and DEVLIBRARY are deprecated and will go in a later release. Use DEV_EXTERNAL and DEVCACHE, or set the names in `env.private.zsh`.
 
-A nonempty Claude ID takes precedence over Codex, even when rejected. IDs need at least 12 ASCII letters, digits, underscores or hyphens. Tokens delimited by hyphens, underscores or either end must not equal unset, placeholder, changeme, dummy, example, stub, undefined, null, none or todo in all lower or all upper case. Mixed case and embedded words pass. The agent key is c- or x- plus the last 12 characters. A terminal gets the shell build key, no agent scratch export, and retains a valid host TMPDIR; missing, removable-media or inherited agent TMPDIR is repaired from macOS.
+Each DEV_LAYOUT or DEV_EXTERNAL_LAYOUT entry that names a variable exports it as well, as H/dev/folder or DEV_EXTERNAL/folder, whether or not the folder exists.
 
-Every shell reselects the root. A matching inherited stamp keeps nonempty routed values; a changed stamp resets them. DEVDRIVE, DEV_CACHE_VOLUME, DEVLAB and DEVMODELS are policy paths: they follow storage.conf on every source and never keep an inherited value. Apart from DEV_EXTERNAL and STORAGE_CONF_VERSION, a policy key name that the calling shell uses itself gets its value back at the end, unless the private environment file changed or unset it. env.zsh creates missing routed directories under R and stays silent on stdout. Inspection mode creates nothing and skips the optional private environment file. Host toolchain homes and credentials stay host-managed.
+## Shell rules
+
+### Agent key
+
+A Claude Code session ID that is not empty wins over a Codex one, even when it is rejected. An ID needs at least 12 ASCII letters, digits, underscores or hyphens. No part between hyphens or underscores may be unset, placeholder, changeme, dummy, example, stub, undefined, null, none or todo, in all lower or all upper case. The key is `c-` or `x-` and the last 12 characters. A shell with a rejected ID gets no agent scratch.
+
+A terminal keeps its TMPDIR. It is set to the macOS default only when it is missing, on removable media or in agent scratch.
+
+### Which value wins
+
+Every shell selects the root again. What happens to a routed value that is already set depends on CLEAN_DEV_STAMP:
+
+| Variable | Same stamp inherited | Other stamp or none |
+| --- | --- | --- |
+| Cache variables | A value that is not empty stays | Set again |
+| CLEAN_DEV_SCRATCH, CLEAN_DEV_BUILDS and TMPDIR in an agent shell | Set again | Set again |
+| CLEAN_DEV_WORK, DEV_EXTERNAL, DEVDRIVE, DEV_CACHE_VOLUME, DEVLAB and DEVMODELS | Follow the policy | Follow the policy |
+
+A script in an agent shell that wants another TMPDIR sets it inside the shell that uses it, because a nested zsh sets it again.
+
+A policy key that the calling shell uses as a variable itself gets its value back at the end, unless `env.private.zsh` changed it. DEV_EXTERNAL and STORAGE_CONF_VERSION are the exceptions.
+
+### What it writes
+
+`env.zsh` creates missing routed folders below the selected root with mode 0700, a missing `work` folder and the probe file. It does not create DEVLIBRARY. A shell with the same stamp as its parent checks only the agent scratch folder. In inspection mode and in a root shell nothing is created; the values are the same, except that a root shell gets the agent TMPDIR only when the folder exists. Inspection mode does not load `env.private.zsh`.
+
+It prints nothing on stdout. Messages go to stderr, in interactive shells only.
 
 ## Project schema
 
-This table describes every property in schemas/project-config.schema.json. Both versions are objects requiring schemaVersion and reject extra properties. A const numeric value has the indicated integer type; any means the legacy schema imposes no type restriction.
+This table lists every property in schemas/project-config.schema.json. Both versions are objects that need schemaVersion and refuse other keys. `any` means that the schema does not limit the type.
 
 | Version | Key | Type |
 | --- | --- | --- |
@@ -164,9 +418,22 @@ This table describes every property in schemas/project-config.schema.json. Both 
 | 1 | retention | any |
 | 1 | tools | any |
 
-The v2 `lanes` object has at most 24 keys; each key is 1 to 40 characters of a-z, 0-9 and hyphen, not starting with a hyphen. Each value has `host` (`linux`, `windows` or `mac`), `cmd` (one line, 1 to 500 characters counted as code points, at least one non-whitespace character, not starting with a hyphen or a plus sign) and `reason` (one line, up to 300 characters counted as code points, required and not blank when the host is `mac`), and no other keys. Lanes are validated apart from the cleanup fields: an invalid `lanes` block is reported by `lanes` and `lanes --check` and ignored everywhere else, so the file's `enabled`, `buildDirs` and `depDirs` keep their meaning. A schema validator reading the file as a whole still rejects it. The schema and the runtime agree on `cmd` and `reason` (the schema's `\S` and JavaScript's `trim()` use the same whitespace set in ECMAScript validators; other engines may differ for exotic Unicode spaces).
+- The file is a regular file under 64 KiB. A link, pipe or larger file is an error.
+- `enabled` is true by default. With false, cleanup offers nothing of the project, and the session line says nothing about its lanes.
+- `heavy` is accepted and has no effect.
+- `buildDirs` and `depDirs` hold at most 16 different relative paths of 1 to 199 characters. No part of a path may be empty, `.`, `..` or `.git` in any letter case, and control characters are refused.
+- `notes` has at most 500 characters. Lengths count code points.
+- A v1 file is still read. Only `enabled` counts; its build and dependency folders are the ones that `init` detects.
 
-For v2 the schema sets enabled true and heavy false by default; directory arrays are unique, at most 16 strings of 1 to 199 characters. Their pattern excludes absolute paths, empty segments, trailing slashes, dot, dot-dot, .git segments and control characters. Notes has at most 500 characters; the schema URI is nonempty. These are schema constraints: cleanup's current claim reader does not enforce every pattern restriction. Legacy paths are compatibility data, not new cleanup authority.
+`lanes` has at most 24 checks. A name has 1 to 40 characters of a-z, 0-9 and hyphen and does not begin with a hyphen. Each check has these keys and no others:
+
+- `host`: `linux`, `windows` or `mac`.
+- `cmd`: one line of 1 to 500 characters, not blank, not beginning with a hyphen or a plus sign.
+- `reason`: one line of up to 300 characters; a `mac` lane needs one.
+
+`cmd` and `reason` hold no control characters, line separators or bidirectional formatting characters. Errors in `lanes` are reported by the `lanes` command and do not change what cleanup reads from the file. A schema validator rejects the file as a whole.
+
+A reader older than 2.2.0 does not know `lanes` and treats a file with that key as invalid.
 
 ## Hook command
 
@@ -174,9 +441,11 @@ For v2 the schema sets enabled true and heavy false by default; directory arrays
 "$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" session-start <claude|codex>
 ```
 
-The fragments register SessionStart only, with startup, resume, clear, compact and fork matchers, timeout 30 seconds. The hook reads no stdin and writes no state. Its target is one output line within one second, exiting 0. The line is JSON with hookSpecificOutput containing hookEventName equal to SessionStart and additionalContext containing the context text.
+The entry is a SessionStart hook with the matchers startup, resume, clear, compact and fork and a timeout of 30 seconds. The command is the same in every release, so open sessions reach the active release with their next hook call.
 
-Open Claude and Codex sessions using this command reach the newly activated runtime on their next hook call. The command stays the same across releases.
+The hook reads no stdin and writes nothing. It prints one line of JSON: hookSpecificOutput with hookEventName `SessionStart` and the context in additionalContext. It always exits 0. The target is one second: a second process gathers the context, and the hook waits at most 800 milliseconds for it. `stop`, `session-end` and unknown events exit 0 silently, and so does the shim when its release or the command is missing.
+
+A merge into a settings file changes only the entries of this tool. A SessionStart entry that already runs the current command stays exactly as it is, with a matcher or timeout that the user chose. Old Stop and SessionEnd entries of this tool are removed. A merge into Codex's hooks.json is refused when that removal would part one of the user's hooks from its stored trust or preferences, or give it those of another, and when config.toml cannot be read exactly although hooks.json would change.
 
 ## Hook context
 
@@ -184,11 +453,22 @@ Open Claude and Codex sessions using this command reach the newly activated runt
 clean-development: mode=<mode>; root=<root>; free=<N GiB|Unavailable>
 ```
 
-The 2.1 context labels binary gibibytes as `GiB` and uses `Unavailable` when free space cannot be read. The one-line JSON envelope is unchanged. Low space adds no offer (since 1.1.2). Invalid policy adds `; storage.conf problems: using internal defaults`. Layout findings from the cheap checks (top-level entries, README drift and Git repositories at most two levels deep; no size scan or idle walk) add `; layout: <N> finding(s), run clean-development layout --check` (1.1.0). When the session's project (the working directory's nearest ancestor holding `.git`, found without a Git process) has a `.clean-development.json` whose `enabled` is not false, the line ends with `; lanes: linux <N>, windows <N>, mac <N>`, `; lanes: none declared` or, for an invalid lanes block or any file error that `lanes --check` reports (including a pipe, symlink or oversized file), `; lanes: invalid, run clean-development lanes --check`; the hook reads the file exactly as the command does and stays silent only for `enabled: false` (2.2). Unexpected context failure uses `clean-development: storage context unavailable`. Stop, session-end and unrecognised event/harness combinations return 0 silently. The stable shim uses the installed CLI's hook form; it also returns 0 silently if its runtime or CLI is missing.
+These parts follow when they apply, in this order:
+
+| Part | When |
+| --- | --- |
+| `; storage.conf is invalid, external storage disabled: run clean-development report --check` | The policy is invalid. |
+| `; storage.conf missing: defaults apply` | The policy file is missing or has no settings. |
+| `; layout: invalid, run clean-development layout --check` | A layout entry is invalid. |
+| `; layout: <N> findings, run clean-development layout --check` | The quick layout checks found something (`1 finding` for one): entries at a root, README files, repositories two levels deep. |
+| `; lanes: linux <N>, windows <N>, mac <N>`, or `; lanes: none declared` | The session's project has a project file that is not disabled. |
+| `; lanes: invalid, run clean-development lanes --check` | That file or its lanes have an error. |
+
+When the context cannot be gathered in time, the line is `clean-development: storage context unavailable`. Low space adds nothing.
 
 ## Install layout
 
-H, M, R and V have the routing meanings above. T is a unique UTC timestamp plus UUID transaction ID, F is the previous release or none, and I is a numeric backup index. These are installed locations, not paths inside the source package.
+H, M and V have the meanings above. T is the transaction ID (UTC time and UUID), F the previous release or `none`, and I the index of a file.
 
 | Entry | Path |
 | --- | --- |
@@ -215,71 +495,124 @@ H, M, R and V have the routing meanings above. T is a unique UTC timestamp plus 
 | optional-claude-settings | M/state/clean-development/claude-settings.list |
 | optional-claude-profiles | M/state/clean-development/claude-profiles.list |
 
-Active is a directory holding a shim that selects the immutable version, rather than a symlink to the release. Config controls environment/policy installation and explicitly declared private sidecars; the package alone supplies no private sidecars. The default hook settings files are always merged. Installation creates deps, builds, scratch and trash under the internal root and, when active, the external root. Only the installer keeps transaction locks.
-
-The monorepo installer publishes the Clean Development skill in an immutable snapshot for new numbered Claude sessions and merges the managed hook into shared settings while sessions are open. Running sessions can still read their previous snapshot. In already registered Codex homes, the installer stages the new version alongside previous versions. The installer preview and completed refresh print one `restart <home> <reason>` line per inventoried home. An enabled home reports `skill-text` when the source skill hash differs from the hash that home loads before the refresh. Other homes report `none`. The text report prints the same line with the recorded reason or `unknown`.
-
-Each install creates a new rollback record before activation, containing the source commit (or an explicit unavailable marker for non-Git source), from/to versions, receipt, previous target and exact rollback command. Record-dir overrides only its directory. The command runs the release-local installer. The release digest covers both installer modules. Restoring an unfinished install removes its record. Receipts and backups remain for recovery. The shim, CLI and environment paths are the stable entry points. Internal receipt contents and transient lock bodies are not a new 1.0 public API.
+- `active` is a folder with a small script that starts the installed release. It is not a link.
+- The optional entries are installed only with `--config`, only when a file `.clean-development-private-sidecars.json` beside the source folder lists them, and never over an existing file. This package lists none.
+- The installer creates `deps`, `builds` and `scratch` below the internal root and, when the drive is in use, below the external root.
+- Release folders and programs have mode 0755, other release files 0644 and receipts 0700. Every install takes write permission for other accounts away from the tool's own folders below M.
+- The rollback record is written before the first file changes. It holds the source commit, both releases, the receipt and the complete rollback command, which uses the installer inside the release.
+- `backup` holds a complete copy of each file that the install changed, hook settings included, readable only by the user. Receipts and backups stay until the user removes them.
+- The contents of receipts and lock files are not part of this contract.
 
 ## User variables
 
-These inputs can be supplied by the user, host or agent. Some inherited routing exports above are also read: a matching `CLEAN_DEV_STAMP` preserves nonempty routed values, and the runtime checks or uses the relevant exports. Variables used only for test fault injection are not user settings.
+The user, the host or the agent can set these variables. The command also reads the exports above. Variables that only tests use are not listed.
 
 | Variable | Meaning |
 | --- | --- |
-| CLEAN_DEV_REPORT_BUDGET_S | Shared time budget in seconds for the size measurements in a full report. Default 10 seconds. Set a finite, non-negative number. Zero skips size measurement. |
-| CLEAN_DEV_CLEANUP_BUDGET_S | Whole-run time budget of `cleanup` in seconds (1.1.2). Default 300; a value that is not a number of at least 0 means the default. Past it the preview stops with `incomplete: time budget reached`. |
-| CLEAN_DEV_CLEANUP_MAX_ENTRIES | Largest candidate `cleanup` measures, in entries (1.1.2). Default 500000; a larger one is skipped. |
-| CLEAN_DEV_TASKPOLICY | Path of the macOS `taskpolicy` tool that `cleanup` and `report` re-run themselves under (1.1.2). Default `/usr/sbin/taskpolicy`. |
-| CLEAN_DEV_LOCKF | Path of the `lockf` tool that takes the machine-wide scan lock (1.1.2). Default `/usr/bin/lockf`; when it is missing, cleanup and report refuse with exit 75. |
-| CLEAN_DEV_BACKGROUND | Set by the re-run under taskpolicy (and settable to skip it): any nonempty value means do not re-run again (1.1.2). The lock is taken either way. |
-| CLEAN_DEV_NODE | Node executable to try first. The installer requires an absolute executable path to Node.js 20.12 or later; the runtime launchers try it before their other candidates. |
-| DEV_ENV_INSPECT_ONLY | Set to `1` when sourcing env.zsh to suppress directory creation and loading the private environment file. |
-| XDG_CONFIG_HOME | Absolute base folder of the machine's runners file, `$XDG_CONFIG_HOME/clean-development/runners.json`, read by `lanes` (2.2). Default `~/.config`. |
-| HOME | Home directory used for machine paths and policy expansion. The runtime falls back to the system home if HOME is not absolute. |
-| PATH | Search path for Node and other commands; env.zsh puts M/bin first. |
-| TMPDIR | Terminal temporary directory retained or repaired by env.zsh; agent shells try to route it to their scratch directory. The runtime checks and protects agent scratch. |
-| CLAUDE_CODE_SESSION_ID | Claude agent identifier used to select and protect agent scratch; a nonempty value takes precedence over Codex. |
-| CODEX_THREAD_ID | Codex agent identifier used to select and protect agent scratch when the Claude identifier is empty. |
+| CLEAN_DEV_REPORT_BUDGET_S | Time in seconds that all measurements of a full report share. Default 10; a value that is not a number of at least 0 means the default. Zero skips them. |
+| CLEAN_DEV_CLEANUP_BUDGET_S | Time in seconds for the whole cleanup scan. Default 300; a value that is not a number of at least 0 means the default. |
+| CLEAN_DEV_CLEANUP_ITEM_BUDGET_S | Longest time in seconds to measure one folder, in the preview and again before its move. Default 60; a value that is not a number above 0 means the default. |
+| CLEAN_DEV_CLEANUP_MAX_ENTRIES | Largest number of entries in a folder that cleanup measures. Default 500000. |
+| CLEAN_DEV_TASKPOLICY | Path of the macOS `taskpolicy` tool. Default `/usr/sbin/taskpolicy`. |
+| CLEAN_DEV_LOCKF | Path of the `lockf` tool that takes the scan lock. Default `/usr/bin/lockf`. |
+| CLEAN_DEV_BACKGROUND | Any value that is not empty: do not run again under `taskpolicy`. The lock is taken either way. |
+| CLEAN_DEV_NODE | Absolute path of the Node.js to install with. The installed command records it and uses the recorded path first; it reads this variable only when that path no longer works. |
+| CODEX_HOME | Read by the installer only, to say that Codex does not read `~/.codex/hooks.json` and to print the merge command for the other folder. |
+| CLAUDE_CONFIG_DIR | The same for Claude Code and `~/.claude/settings.json`. |
+| COLIMA_HOME | Home of the virtual machines, needed by the optional `colima` script. Without it the script exits 78. |
+| DEV_ENV_INSPECT_ONLY | Set to `1` when sourcing env.zsh: it creates nothing and does not load the private environment file. |
+| DEV_ENV_PATH_ONLY | Set to `1` when sourcing env.zsh: it only puts M/bin first in PATH again and unsets this variable. |
+| XDG_CONFIG_HOME | Absolute base folder of the runners file for `lanes`. Default `~/.config`; a relative value is ignored. |
+| HOME | Home folder. The command uses the system's answer when HOME is not absolute. |
+| PATH | Search path for Node.js and other tools. |
+| TMPDIR | Temporary folder of a terminal, which env.zsh keeps or repairs. Agent shells get their own. |
+| CLAUDE_CODE_SESSION_ID | Session ID of Claude Code, which gives the agent key. |
+| CODEX_THREAD_ID | Session ID of Codex, used when the one of Claude Code is empty. |
 
 ## Storage settings
 
-`~/dev/machine/storage.conf` is read as data by `machine/env.zsh` and `runtime/lib/conf.mjs`, which accept and reject the same syntax. Defaults below apply when a key is absent. HOME is the home directory; references to other keys use their resolved values. In a value outside the layout keys, `$NAME` and `${NAME}` name HOME or an earlier key, a `$` before any other character is literal, and a `${` that does not form `${NAME}` makes the policy invalid. Layout key values are literal text.
+`~/dev/machine/storage.conf` is read as data by `machine/env.zsh` and `runtime/lib/conf.mjs`, which accept and refuse the same files.
+
+- One `KEY=value` per line. White space around it is space, tab, CR, VT and FF. A value with spaces needs quotes.
+- `$NAME` and `${NAME}` stand for HOME or an earlier key, except in single quotes and in layout keys. A `$` before any other character is literal.
+- An unknown key, a broken line, a byte order mark at the start or a file that cannot be read makes the policy invalid. The external drive and cleanup are then off.
+- A missing file, or one without settings, means the defaults, with a warning. Apply refuses then.
+- A mistake in a layout key stops only cleanup and the layout commands. DEV_EXTERNAL is no layout key in this sense.
+
+HOME is the home folder, and other keys stand for their values.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | EXTERNAL_VOLUME | External | Name of the external volume. |
-| EXTERNAL_ROOT | /Volumes/${EXTERNAL_VOLUME}/dev | External policy root and fallback work root. |
-| EXTERNAL_CACHE | ${EXTERNAL_ROOT}/cache | External cache root. |
-| INTERNAL_ROOT | $HOME/dev/machine/cache | Internal fallback cache root. |
-| LAB_ROOT | /Volumes/${EXTERNAL_VOLUME}/dev/lab | Protected lab path and source for the preferred external work root. |
-| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models | Protected models path. |
-| DEV_EXTERNAL | /Volumes/${EXTERNAL_VOLUME}/dev | External dev root at or below the mount point (default: the mount point's dev folder). Setting it selects the 1.1.0 work root. |
+| EXTERNAL_VOLUME_ID | none | Identity of the drive: 8 to 64 letters, digits and hyphens. See [Storage selection](#storage-selection). |
+| EXTERNAL_ROOT | /Volumes/${EXTERNAL_VOLUME}/dev | External folder that holds the cache. |
+| EXTERNAL_CACHE | ${EXTERNAL_ROOT}/cache | External cache root, below EXTERNAL_ROOT. |
+| INTERNAL_ROOT | $HOME/dev/machine/cache | Internal cache root. |
+| LAB_ROOT | /Volumes/${EXTERNAL_VOLUME}/dev/lab | Protected lab folder. Without DEV_EXTERNAL its parent is the external work root. |
+| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models | Protected models folder. |
+| DEV_EXTERNAL | /Volumes/${EXTERNAL_VOLUME}/dev | External dev root, at or below the mount point. Setting it selects DEV_EXTERNAL/work as the external work root. |
 | DEV_LAYOUT | none | Repeatable. One top-level folder of H/dev: `<folder> <class> [DEV_VARIABLE] <purpose>`. |
 | DEV_EXTERNAL_LAYOUT | none | Repeatable. One top-level folder of DEV_EXTERNAL, same form. |
-| DEV_IGNORE | none | Space-separated names that the layout check and clean-up never read, report or select; `*` matches any characters. |
-| DEV_EXTERNAL_IGNORE | none | More names, with the same effect. Both lists form one rule that applies at every level of both roots, W and the cache roots. |
-| DEV_REPO_DIRS | none | Folders of H/dev where Git repositories belong; empty disables the repository check. |
-| DEV_SIZE_DIRS | none | Paths below H/dev (`*` is one level) whose direct children must stay at or under 500 MB. |
+| DEV_IGNORE | none | Names, separated by spaces, that the layout check and cleanup never read, report or select. |
+| DEV_EXTERNAL_IGNORE | none | More such names. Both lists form one rule for every level of both dev roots, the work folders and the cache roots. |
+| DEV_REPO_DIRS | none | Folders of H/dev for Git repositories. Together with ~/dev/source, cleanup looks here for primary checkouts, opt-outs and declarations. Empty turns off the repository check of the layout. |
+| DEV_SIZE_DIRS | none | Paths below H/dev whose direct children must stay at or under 500 MiB; `*` is one level. |
 | DEV_RULE | none | Repeatable. One placement rule for the generated README files, in order. |
-| DEV_DOT_ALLOW | .DS_Store | Dot entries allowed at a layout root (also read by other tools). |
+| DEV_DOT_ALLOW | .DS_Store | Names with a leading dot that are allowed at a layout root. |
+
+An ignore entry is one name without a slash; one slash at the end is dropped. `*` matches any characters. Names are compared without regard to letter case and Unicode form.
+
+A cache root must not be or contain H, M, ~/dev/source, M/state, M/toolchains, LAB_ROOT or MODELS_ROOT, and must not lie in one of the last five. The two cache roots must not overlap.
 
 ### Ignored
 
-`STORAGE_CONF_VERSION`, `SD_VOLUME`, `DEPS_CAP_GB`, `DEPS_MIN_IDLE_HOURS`, `EXTERNAL_BUILD_DAYS`, `EXTERNAL_PRUNE_EVERY_DAYS`, `INTERNAL_BUILD_IDLE_HOURS`, `SESSION_STALE_HOURS`, `BIG_DOWNLOAD_GB`, `DEV_TOP_ALLOW`, `HOME_DOT_ALLOW`, `HOME_DOTFILE_ALLOW`, `INTERNAL_MIN_FREE_GB` (until 1.1.1 the SessionStart cleanup offer threshold) are accepted for compatibility. Their values do not control routing or runtime operations, although invalid numeric values invalidate the policy. Leave existing entries in users' files; other tools may use them.
+`STORAGE_CONF_VERSION`, `SD_VOLUME`, `DEPS_CAP_GB`, `DEPS_MIN_IDLE_HOURS`, `EXTERNAL_BUILD_DAYS`, `EXTERNAL_PRUNE_EVERY_DAYS`, `INTERNAL_BUILD_IDLE_HOURS`, `SESSION_STALE_HOURS`, `BIG_DOWNLOAD_GB` (advice that the agent skill reads from the file), `DEV_TOP_ALLOW`, `HOME_DOT_ALLOW`, `HOME_DOTFILE_ALLOW` and `INTERNAL_MIN_FREE_GB` are accepted, because older releases read them, and change nothing here. A numeric one with an invalid number still makes the policy invalid. The six that begin with DEPS, EXTERNAL, INTERNAL_BUILD or SESSION once limited or removed something, so each gives a warning when it is set.
 
 ## Layout
 
-Added in 1.1.0. The layout keys under Storage settings are optional; when neither layout key has an entry, `layout --check` prints a note and exits 0 and `layout --write-readmes` writes nothing. Layout keys are part of the policy: both readers accept them, and 1.0.x readers reject them as unknown keys. Classes are keep, rebuild and scratch. Folder names use letters, digits, dot, underscore and hyphen. A named variable matches `DEV_[A-Z][A-Z0-9_]*` and is not a storage key or reserved name (DEV_ENV_, DEV_STORAGE_, DEV_CACHE_ and DEV_EXTERNAL prefixes); an entry with an invalid name, class or variable exports nothing and makes layout commands exit 2, without affecting routing. Any other problem on a layout line (quoting, spaces, command substitution) is a layout error in the same way. Repeatable keys cannot be referenced as `$KEY`. env.zsh lists the layout variables it exported in CLEAN_DEV_LAYOUT_VARS and unsets them before the next export, so a removed entry's variable disappears when the file is sourced again.
+The layout keys are optional. Without a DEV_LAYOUT or DEV_EXTERNAL_LAYOUT entry the check prints a note and exits 0.
 
-The check reads only. At each root with a layout (the external root only when the volume is mounted; otherwise a note), entries other than declared folders, README.md, ignored names and dot entries in DEV_DOT_ALLOW are unknown-entry findings; a symlink resolving inside a declared folder of a checked root is compat-link info. Ignored names are skipped before their metadata is read, at every level of every walk; a symlink is resolved one component at a time and one whose path passes through an ignored name inside a checked root, W or a cache root is neither resolved further nor reported. A root README that is missing or differs from the generated text is readme-drift; a README.md whose name is ignored, or a README link whose path passes through an ignored name, is neither read nor reported, and declared folders are resolved by the same component-by-component rule. With DEV_REPO_DIRS, a Git repository at most two levels below H/dev outside those folders and outside scratch and rebuild folders is stray-repo. Each direct child of a DEV_SIZE_DIRS match over 500 MB is oversize; the scan stops early and is bounded. Each W/worktrees/repo/task and W/jobs/project/task folder whose newest entry (bounded walk, rebuildable folders skipped) is over 14 days old is idle-work. What could not be judged is a note and not a finding: a folder that is too large or not fully readable, and a link to the external volume while the volume is away. With such a note the last line of the text output calls the inspection partial.
+| Class | Meaning | Cleanup |
+| --- | --- | --- |
+| keep | Durable work | Never offers anything in it or above it |
+| managed | Live work or state | The only way to clear it; never by hand |
+| rebuild | Can be restored or cloned again | No boundary |
+| scratch | Safe to wipe | No boundary |
 
-`layout --write-readmes` writes README.md into each root with a layout that exists (the external root only when mounted): a table of folder, class, purpose and drive, then the DEV_RULE lines as numbered placement rules. Both roots are checked before any write. The command refuses symlinks and preserves a README with hand-authored or changed contents. An intact managed README can be refreshed. A legacy generated README is recognised when it exactly matches the current generated text.
+Folder names use letters, digits, dot, underscore and hyphen. A variable has the form `DEV_[A-Z][A-Z0-9_]*`; names of storage and routing keys are reserved. These mistakes make the layout invalid (exit 2 for cleanup and the layout commands) and never change routing: an invalid name, class or variable; a folder declared twice for one root; one variable in two entries; a second line for DEV_IGNORE, DEV_EXTERNAL_IGNORE, DEV_REPO_DIRS or DEV_SIZE_DIRS; an ignore entry with a slash inside; a `*` in DEV_REPO_DIRS; and any broken layout line.
 
-Cleanup boundaries: candidates lie inside a cache root or W (checked on the real path), never in or above a declared keep folder, and never in, above or below a folder that holds a `.clean-development-keep` file; skipped candidates are listed as `kept:` diagnostics. A candidate whose path below its root has an ignored name is neither listed nor reported; one that contains an ignored name is skipped with a `skipped:` diagnostic. Clean-up refuses (exit 2) while the layout is invalid, because the ignore lists bound it.
+### Check
 
-Apply checks each candidate again immediately before its move, after its manifest line is synced: a keep marker in, above or below it, a keep folder, an ignored name or any change to the approved fingerprint (bytes, entry count, newest mtime or ctime) fails that item, retracts its manifest line and leaves it in place. After that fingerprint walk, apply reads the whole candidate once more for keep markers and ignored names and then checks its ancestors for a marker, so a marker written into a folder the fingerprint walk had already read is still seen. The remaining window opens when that last marker walk starts: a marker written into a folder of the candidate after the walk has read that folder, or above the candidate after the ancestor check, up to the rename, is missed, and the candidate moves with it to the Trash, where it stays recoverable. Files other than markers created after the fingerprint walk has read their folder move with the candidate in the same way. A full guarantee would need writers to coordinate with apply; there is no such lock.
+`layout --check` only reads. It looks at each root that has entries and is a real folder, not reached through a link.
+
+| Finding | Meaning |
+| --- | --- |
+| unknown-entry | An entry at a root that is not declared, not README.md, not ignored and not in DEV_DOT_ALLOW. A link into a declared folder is `compat-link` info instead. |
+| readme-drift | The root's README.md is missing, differs from the generated text, cannot be read or is a link. |
+| stray-repo | A Git repository at most two levels below H/dev outside the folders of DEV_REPO_DIRS. Managed, rebuild and scratch folders are not searched. |
+| oversize | A direct child of a DEV_SIZE_DIRS folder over 500 MiB. The scan stops at the limit. |
+| idle-work | A folder `worktrees/<group>/<name>` or `jobs/<group>/<name>` in a work folder that has not changed for more than 14 full days. Files that a build can make again do not count. |
+
+What could not be judged is a note, and the last line then says `partial inspection`: a drive that is away or was disconnected during the check, a root that cannot be read, a folder that is too large, a DEV_SIZE_DIRS entry that matches nothing, or a scan limit. Notes do not change the exit code. An ignored name is dropped before anything about it is read, and a link whose path passes through one is neither followed nor reported. When DEV_EXTERNAL is the mount point itself, the folders that macOS keeps there are not findings.
+
+### README files
+
+`layout --write-readmes` writes a README.md into each root with entries: a table of its folders and the DEV_RULE lines as numbered rules. Each root is handled by itself. It refreshes a README that it generated and nobody edited, keeps its permissions, and leaves every other file alone.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Everything is written or current. Also when the drive is away, a root is missing or README.md is an ignored name. |
+| 1 | A README or root was left alone and needs the user: hand-written, linked or unreadable. |
+| 2 | A README could not be written, or the policy or layout is invalid. |
 
 ## Compatibility
 
-Version 2 retains the 1.x command and installer entry points. Its preview only grants move authority to the eligible rows described above.
+The contract has a number of its own. Removing or renaming an item, or changing the meaning of an exit code, raises it. Such a change stands under a heading "Breaking" in the changelog entry of the release. Additions do not raise the number: new commands, flags, JSON fields, variables, policy keys and finding kinds can come with any release, so a reader ignores fields that it does not know.
+
+| Contract | Releases |
+| --- | --- |
+| 1 | 1.0 to 1.1.2 |
+| 2 | 2.0 to 2026.12.1 |
+| 3 | From 2026.12.2 |
+
+A policy key or a project file key that an older release does not know makes the whole file invalid there. Remove new keys before you go back to that release: `EXTERNAL_VOLUME_ID` before one older than 2026.12.2, and `lanes` before one older than 2.2.0. The same holds for every other Mac that reads a shared project file.

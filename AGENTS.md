@@ -5,24 +5,46 @@ Clean Development gives macOS workstations storage routing, a read-only report a
 ## Layout
 
 - `machine/env.zsh` chooses the storage root and exports the cache, build and scratch variables; `machine/storage.conf` is the sample policy it reads. `install.sh --config` installs both to `~/dev/machine/`.
-  - The root is external when the volume is mounted and its cache is writable, otherwise internal. The script creates the routed folders, or nothing with `DEV_ENV_INSPECT_ONLY=1`.
+  - The root is external when the volume is mounted, passes its checks and its cache is writable, otherwise internal. The script creates the routed folders, a missing work folder and the empty probe file in the external cache; with `DEV_ENV_INSPECT_ONLY=1` and in a root shell it creates nothing.
   - Agent shells (`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` set) get `TMPDIR` in scratch; a terminal shell keeps the macOS `TMPDIR`.
   - Outside inspection mode it can source a user-managed `~/dev/machine/env.private.zsh`.
 - `machine/colima` is an optional wrapper for configured hosts; the public package does not install it by itself.
-- `runtime/bin/clean-development` is the command and `runtime/lib/` holds its modules:
+- `runtime/bin/clean-development` finds Node.js and starts `clean-development.mjs`, which holds the command line, the scan lock and the relay to the background run:
   - `report [--json] [--check]`: free space, sizes and routing problems.
   - `cleanup [--json] [--project DIR]`: the preview. `cleanup --apply <id> [--skip N,...] [--project DIR]` moves the approved items to the volume Trash with a `MANIFEST.txt`.
   - `layout --check [--json]` and `layout --write-readmes`: the folder layout declared in `storage.conf`.
   - `lanes [--check] [--json] [--project DIR]`: the host kind and command line for each declared check. It executes nothing.
   - `init [--write] [DIR]`: previews or writes `.clean-development.json`.
   - `version` and `help`. An unknown command exits 2.
-- `runtime/bin/cd-hook` prints one SessionStart line and exits 0. The stop and session-end events exit 0 silently. It writes nothing.
+- `runtime/lib/` holds the modules:
+
+  | Module | What it does |
+  | --- | --- |
+  | `conf.mjs` | Reads `storage.conf`; home, machine and state paths; the version |
+  | `storage.mjs` | Selects the drive, the cache root and the work folders |
+  | `authority.mjs` | Who owns a worktree, job or declared folder, and what may move. Questions to Git |
+  | `cleanup.mjs` | Selection for the preview, protection, budgets, list ID and preview text |
+  | `apply.mjs` | The moves to the Trash, the manifest and the result text |
+  | `report.mjs` | Sizes, routing problems and warnings |
+  | `layout.mjs` | Layout check, ignored names, keep markers and generated README files |
+  | `lanes.mjs`, `project.mjs` | Command lines of the lanes; `.clean-development.json` v1 and v2 |
+  | `hook.mjs` | The SessionStart line |
+  | `launch.mjs` | Text of the installed command and of the hook shim |
+  | `release.mjs` | Digest of a release folder |
+  | `fsutil.mjs`, `format.mjs` | Shared file helpers with the one tree walk; sizes, and names that are safe to print |
+
+- `runtime/bin/cd-hook` prints one SessionStart line and exits 0. A second process gathers the context, so that a drive that does not answer cannot hold up a session. The stop and session-end events exit 0 silently. It writes nothing.
 - `installer.mjs` publishes versioned copies under `~/dev/machine/runtime/clean-development/<version>/` and journals activation and rollback. `install-lock.mjs` is its transaction lock; both ship in every release so that a rollback needs no checkout. `install.sh` finds a supported Node.js and starts the installer.
-- `fragments/` holds the SessionStart entries for Claude Code and Codex and the helper `merge-hooks.py`. `scripts/` holds the release and document checks and the read-only hook planner.
+- `fragments/` holds the SessionStart entries for Claude Code and Codex and the helper `merge-hooks.py`. The installer runs that helper with `--print` to plan the hook. `scripts/` holds the release and document checks.
 - `skills/clean-development/SKILL.md` is the text that agents follow on users' machines. `plugin.json`, `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` package it. Installing the plugin installs neither the runtime nor the hooks.
 - `schemas/project-config.schema.json` defines schema v2 of `.clean-development.json`: `enabled`, `heavy`, `buildDirs`, `depDirs`, `notes` and `lanes`. The reader also accepts v1.
-- `docs/` holds the usage guide, the install-and-undo walkthrough and the policy snippet. `CONTRACT.md` is the public interface.
+- `docs/` holds the usage guide, the install-and-undo walkthrough and the policy snippet; raise the number in the snippet's marker whenever its text changes. `CONTRACT.md` is the public interface.
 - `test/` holds the suite; `sim()` in `test/helpers.mjs` builds the made-up homes and volumes.
+  - `contract.test.mjs`: the contract and the document guard against the code. `release.test.mjs`: the release digest and the check against the tag.
+  - `policy-cases.test.mjs`: one table of policies for both readers. `policy.test.mjs`: errors, warnings and drive selection. `env-modes.sh`: `env.zsh` in both modes.
+  - `cleanup.test.mjs`, `cleanup-reasons.test.mjs`, `apply.test.mjs` and `scan-safety.test.mjs`: what is offered, the reasons, the moves, and locks, signals and budgets.
+  - `cli.test.mjs`, `hook.test.mjs`, `report.test.mjs`, `lanes.test.mjs`, `layout.test.mjs`, `layout-safety.test.mjs` and `runtime.test.mjs`: the other commands.
+  - `launch.test.mjs`, `merge-hooks.test.mjs`, `deployment.test.mjs`, `installer-rollback.test.mjs`, `installer-lock.test.mjs` and `complete-body.test.mjs`: Node.js search, hook merge, install, rollback and locks.
 
 ## Commands
 
@@ -42,7 +64,7 @@ zsh test/env-modes.sh "$(mktemp -d /tmp/cdt.XXXXXX)/env"
 
 Use `/tmp`, not `$TMPDIR`. In an agent shell `$TMPDIR` can be on the external drive; the fixture would then count as part of the real volume, and a cleanup test would write to that drive's Trash.
 
-The checks and tests need zsh and `python3`; the Codex merge tests need Python 3.11 or later. Linux skips the tests that need macOS file locks, so a green Linux run says nothing about the installer.
+The checks and tests need zsh and `python3`; the Codex merge tests need Python 3.11 or later. Linux runs the installer's preview and restore tests, but skips every test that needs macOS file locks, so a green Linux run says nothing about a real install. Run the suite as an ordinary user: `env.zsh` creates nothing in a root shell, `test/env-modes.sh` refuses root, and some tests are skipped.
 
 ## What must stay true
 
@@ -55,9 +77,9 @@ Cleanup and report:
 
 Environment and policy:
 
-- `machine/env.zsh` is POSIX, works in zsh and Bash 3.2, is idempotent, prints nothing on stdout and never exits. Every shell loads it, so a fault there breaks every shell.
+- `machine/env.zsh` uses only what zsh and Bash 3.2 share, is idempotent, prints nothing on stdout and never exits. Every shell loads it, so a fault there breaks every shell.
 - `storage.conf` is parsed as data and never executed, because a settings file must not be able to run code.
-- A policy rule lives in two readers, `runtime/lib/conf.mjs` and `machine/env.zsh`. Change both, or the shell and the command will disagree about where files are.
+- A policy rule lives in two readers, `runtime/lib/conf.mjs` and `machine/env.zsh`. Change both, and the table in `test/policy-cases.test.mjs`, or the shell and the command will disagree about where files are.
 - Keep policy keys readable for older readers. They treat an unknown key as an invalid policy and fall back to internal routing.
 
 Installation and tests:
@@ -68,11 +90,11 @@ Installation and tests:
 
 ## The contract
 
-`CONTRACT.md` is the public interface, and `test/contract.test.mjs` compares it with the code: commands, exit codes, JSON fields, variables, policy keys and install paths. Change the code, the contract, `docs/usage.md` and the skill together, because users and agents act on all of them.
+`CONTRACT.md` is the public interface, and `test/contract.test.mjs` compares it with the code: commands, exit codes with their causes, JSON fields, variables, policy keys and install paths. The contract has a number of its own; its Compatibility section says when it rises. Change the code, the contract, `docs/usage.md` and the skill together, because users and agents act on all of them.
 
 ## Versions
 
-An installed release is immutable, and the installer refuses changed bytes under a version that is already installed. A change to `runtime/`, `installer.mjs` or `install-lock.mjs` therefore needs a new version before anybody installs it.
+An installed release is immutable, and the installer refuses changed bytes under a version that is already installed. Any change to `runtime/`, `installer.mjs` or `install-lock.mjs` after a tag therefore needs a new version, however small it is. `npm run check` compares these files with the tag of the current version, if that tag exists.
 
 The version is recorded in:
 
@@ -81,7 +103,7 @@ The version is recorded in:
 - `package.json` and the three plugin manifests;
 - the heading of `skills/clean-development/SKILL.md`.
 
-`npm run check` compares all of these. A new version gets an entry in `CHANGELOG.md`.
+`npm run check` compares all of these. A new version gets an entry in `CHANGELOG.md`. `CONTRIBUTING.md` has the release steps.
 
 ## What needs approval first
 

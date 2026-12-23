@@ -5,19 +5,11 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { cli, mk, runtime, sim } from "./helpers.mjs";
-import { report, reportText, walk } from "../runtime/lib/report.mjs";
+import { cli, mk, plugin, runtime, sim } from "./helpers.mjs";
+import { CACHE_VARIABLES, DEFAULT_LOCATIONS, report, reportText } from "../runtime/lib/report.mjs";
+import { walk } from "../runtime/lib/fsutil.mjs";
 import { formatBytes, formatGiB } from "../runtime/lib/format.mjs";
 import { VERSION } from "../runtime/lib/conf.mjs";
-
-const CACHE_VARIABLES = [
-  "DEVCACHE", "CLEAN_DEVELOPMENT_ROOT", "CLEAN_DEVELOPMENT_CACHE_ROOT", "CLEAN_DEVELOPMENT_BUILD_ROOT",
-  "CLEAN_DEVELOPMENT_SCRATCH_ROOT", "CLEAN_DEV_BUILDS", "CLEAN_DEV_SCRATCH", "XCODE_DERIVED_DATA_PATH",
-  "DEVLIBRARY", "SWIFTPM_SHARED_CACHE", "CLANG_MODULE_CACHE_PATH", "HOMEBREW_CACHE", "XDG_CACHE_HOME",
-  "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR", "pnpm_config_store_dir", "npm_config_cache",
-  "YARN_CACHE_FOLDER", "UV_CACHE_DIR", "PIP_CACHE_DIR", "HF_HUB_CACHE", "HF_ASSETS_CACHE", "TORCH_HOME",
-  "NUGET_PACKAGES", "PYTHONPYCACHEPREFIX", "PLAYWRIGHT_BROWSERS_PATH"
-];
 
 // Content and metadata snapshot, deliberately excluding atime (reads may update it).
 export function snapshot(root) {
@@ -40,6 +32,12 @@ function routed(s, mounted) {
   fs.mkdirSync(root, { recursive: true });
   return { ...s.env, ...Object.fromEntries(CACHE_VARIABLES.map((name) => [name, path.join(root, "deps", name)])),
     DEVCACHE: root, CLEAN_DEVELOPMENT_ROOT: root, TMPDIR: "/var/folders/terminal/T/" };
+}
+
+// The same shell as an agent session: its key is the last 12 characters of the ID, as in env.zsh.
+function agent(env, harness = "CODEX_THREAD_ID", id = "019a2b3c-4d5e-7f60-8a9b-c0d1e2f3a4b5") {
+  const key = `${harness === "CODEX_THREAD_ID" ? "x" : "c"}-${id.slice(-12)}`, scratch = path.join(env.DEVCACHE, "scratch", key);
+  return { ...env, [harness]: id, CLEAN_DEV_SCRATCH: scratch, CLEAN_DEV_BUILDS: path.join(env.DEVCACHE, "builds", key), TMPDIR: path.join(scratch, "tmp") };
 }
 
 function restartSidecar(file, reasons) {
@@ -121,20 +119,26 @@ test("report uses unknown for unavailable restart metadata and reads it after re
   assert.match(repaired.stdout, /^restart \/fixture skill-text$/m);
 });
 
-test("report refuses malformed inventory trailing fields and retries after repair", () => {
+test("report keeps the valid inventory rows and names the lines it could not read", () => {
   const s = sim(); s.env = routed(s, true);
-  const file = mk(path.join(s.home, "dev/machine/state/clean-development/homes.txt"));
+  const file = path.join(s.home, "dev/machine/state/clean-development/homes.txt");
   for (const line of ["home /fixture unknown 1.0.0 - -", "home /fixture claude 1.0.0 bad -",
     "home /fixture claude 1.0.0 - - unknown", "home /fixture claude 1.0.0 -",
     "home /fixture claude 1.0.0 - - restart=unknown", "home /fixture claude 1.0.0 - - restart=none restart=skill-text"]) {
-    fs.writeFileSync(file, line+"\n");
-    const run = cli(s, ["report", "--check"]);
-    assert.equal(run.status, 2);
-    assert.match(run.stderr, /invalid agent home inventory line/);
-    console.log(`negative home inventory: exit ${run.status}; ${run.stderr.trim()}`);
+    mk(file, `home /first claude ${VERSION} - -\n\n${line}\nhome /last codex 1.0.0 - -\n`);
+    mk(path.join(path.dirname(file), "homes-restarts.json"), restartSidecar(file, ["none", "none", "skill-text"]));
+    const run = cli(s, ["report", "--check", "--json"]);
+    assert.equal(run.status, 0, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.deepEqual(result.homes.map((h) => [h.path, h.restartReason]), [["/first", "none"], ["/last", "skill-text"]]);
+    assert.deepEqual(result.warnings, [`${file} line 3: not a valid agent home row, left out`]);
   }
-  fs.writeFileSync(file, `home /fixture claude ${VERSION} - -\n`);
-  assert.equal(cli(s, ["report", "--check"]).status, 0);
+  // The rest of the check still counts.
+  assert.equal(cli({ ...s, env: { ...s.env, GOCACHE: s.home } }, ["report", "--check"]).status, 1);
+  fs.unlinkSync(file); fs.mkdirSync(file);
+  const unreadable = cli(s, ["report", "--check"]);
+  assert.equal(unreadable.status, 0, unreadable.stderr);
+  assert.match(unreadable.stdout, /^warning: .*homes\.txt cannot be read \(EISDIR\)/m);
 });
 
 test("report inventories both mode roots, drives and escaped caches without writes", () => {
@@ -163,7 +167,9 @@ test("report inventories both mode roots, drives and escaped caches without writ
     for (const item of defaults) assert.ok(result.caches.some((c) => c.path === item && c.bytes === 2), item);
     if (mounted) assert.ok(result.caches.some((c) => c.path === path.join(s.vol, ".cache")));
     assert.match(reportText(result), /internal free: [\d,.]+ (?:B|KiB|MiB|GiB|TiB|PiB)/);
-    assert.match(reportText(result), /external free:/);
+    assert.match(reportText(result), mounted ? /^external cache: [\d,.]+ [KM]?i?B \(/m : /^external free: not connected \(.*\)$/m);
+    assert.match(reportText(result), mounted ? /^external free: [\d,.]+ /m : /^external cache: not connected \(.*\)$/m);
+    assert.deepEqual(result.drives.map((d) => d.mounted), [true, mounted]);
     for (const args of [["report"], ["report", "--json"], ["report", "--check"]]) {
       const run = cli(s, args);
       assert.equal(run.status, 0, run.stderr);
@@ -172,7 +178,7 @@ test("report inventories both mode roots, drives and escaped caches without writ
   }
 });
 
-test("report marks measurements incomplete when its shared time budget expires", () => {
+test("report marks measurements incomplete when the time budget is zero", () => {
   const s = sim(), env = { ...s.env, DEVCACHE: s.ext, CLEAN_DEV_REPORT_BUDGET_S: "0" };
   mk(path.join(s.int, "large", "file"), "12345");
   for (let i = 0; i < 300; i++) mk(path.join(s.int, "large", `entry-${i}`), "x");
@@ -200,20 +206,113 @@ test("report marks measurements incomplete when its shared time budget expires",
   assert.deepEqual(JSON.parse(check.stdout).caches, []);
 });
 
-test("report does not report a small slow measurement as complete", () => {
-  const s = sim();
-  mk(path.join(s.int, "file"), "12345");
-  mk(path.join(s.ext, "file"), "67890");
-  const original = fs.opendirSync;
-  try {
-    fs.opendirSync = (item, ...args) => {
-      if (item === s.int) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      return original(item, ...args);
-    };
-    const result = report({ ...s.env, CLEAN_DEV_REPORT_BUDGET_S: "0.01" });
-    assert.deepEqual(result.roots.map((item) => item.bytes), [null, null]);
-    assert.ok(result.roots.every((item) => /incomplete.*time budget/.test(item.error)));
-  } finally { fs.opendirSync = original; }
+test("one slow folder keeps its lower bound and leaves time for the others", (t) => {
+  const s = sim({ mounted: false });
+  mk(path.join(s.home, ".cache/a"), "12345");
+  mk(path.join(s.home, ".cache/slow/file"), "1");
+  mk(path.join(s.home, ".npm/file"), "1234567");
+  mk(path.join(s.int, "deps/file"), "123");
+  const openDir = fs.opendirSync, readDir = fs.readdirSync;
+  // Give the files of .cache a fixed order, and make one of its folders slower than its share of the time.
+  t.mock.method(fs, "opendirSync", (item, ...args) => {
+    if (item === path.join(s.home, ".cache")) {
+      const names = readDir(item).sort();
+      return { readSync: () => (names.length ? { name: names.shift() } : null), closeSync() {} };
+    }
+    if (item === path.join(s.home, ".cache/slow")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
+    return openDir(item, ...args);
+  });
+  const result = report({ ...s.env, CLEAN_DEV_REPORT_BUDGET_S: "3" });
+  const [slow, npm] = result.caches;
+  assert.deepEqual([slow.path, slow.bytes, slow.count, slow.error], [path.join(s.home, ".cache"), 5, 3, "incomplete: report time budget reached"]);
+  assert.ok(slow.allocated > 0);
+  assert.deepEqual([npm.bytes, npm.error], [7, undefined]);
+  assert.deepEqual([result.roots[0].bytes, result.roots[0].error], [3, undefined]);
+  const text = reportText(result);
+  assert.match(text, /^cache outside root: at least [\d.]+ KiB \(incomplete: report time budget reached\) \(.*\.cache\)$/m);
+  assert.match(text, /CLEAN_DEV_REPORT_BUDGET_S/);
+});
+
+test("the text shows the space on the disk and the JSON the file lengths as well", () => {
+  const s = sim({ mounted: false }), file = mk(path.join(s.int, "deps/file"), "x".repeat(200000));
+  fs.linkSync(file, path.join(s.int, "deps/linked"));
+  const sparse = mk(path.join(s.int, "deps/sparse"), "");
+  fs.truncateSync(sparse, 50 * 1024 * 1024);
+  const [internal] = report(s.env).roots;
+  assert.equal(internal.bytes, 2 * 200000 + 50 * 1024 * 1024);
+  assert.ok(internal.allocated >= 200000 && internal.allocated < 2 * 200000 + 60000, String(internal.allocated));
+  assert.match(reportText(report(s.env)), /^internal cache: [\d.]+ KiB \(/m);
+});
+
+test("known caches: a link counts by its target, and an error is shown", (t) => {
+  const s = sim(), other = path.join(s.root, "other-disk");
+  mk(path.join(other, "npm/file"), "1234567");
+  mk(path.join(s.int, "deps/pip/file"), "1");
+  fs.mkdirSync(path.join(s.home, "Library/Caches"), { recursive: true });
+  const link = (target, name) => fs.symlinkSync(target, path.join(s.home, name));
+  link(path.join(other, "npm"), ".npm");
+  link(path.join(other, "gone"), ".cache");
+  // Both roots count, not only the one in use, and a missing target counts by where it would be.
+  link(path.join(s.int, "deps/pip"), "Library/Caches/pip");
+  link(path.join(s.ext, "deps/yarn"), "Library/Caches/Yarn");
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, "lstatSync", (item, ...args) => {
+    if (item === path.join(s.home, "node_modules")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return lstat(item, ...args);
+  });
+  const result = report(s.env), [cache, npm, modules] = result.caches;
+  assert.equal(result.caches.length, 3);
+  assert.deepEqual(cache, { path: path.join(s.home, ".cache"), target: path.join(other, "gone"), bytes: null, error: "ENOENT" });
+  assert.deepEqual([npm.path, npm.target, npm.bytes], [path.join(s.home, ".npm"), path.join(other, "npm"), 7]);
+  assert.deepEqual(modules, { path: path.join(s.home, "node_modules"), bytes: null, error: "EACCES" });
+  const text = reportText(result);
+  assert.ok(text.includes(`cache outside root: broken link (${cache.path} -> ${cache.target})`), text);
+  assert.ok(text.includes(`(${npm.path} -> ${npm.target})`));
+  assert.ok(text.includes(`cache outside root: no permission (${modules.path})`));
+});
+
+test("a known cache that holds a storage root is measured without it", () => {
+  const s = sim({ mounted: false }), root = path.join(s.home, ".cache/clean-development");
+  fs.writeFileSync(s.config, fs.readFileSync(s.config, "utf8").replace(/^INTERNAL_ROOT=.*$/m, "INTERNAL_ROOT=$HOME/.cache/clean-development"));
+  mk(path.join(root, "deps/file"), "1234567890");
+  mk(path.join(s.home, ".cache/uv/file"), "123");
+  const result = report(s.env);
+  assert.equal(result.root, root);
+  assert.equal(result.roots[0].bytes, 10);
+  assert.deepEqual(result.caches.map((c) => [c.path, c.bytes, c.count, c.without]), [[path.join(s.home, ".cache"), 3, 3, [root]]]);
+  assert.ok(reportText(result).includes(`(${path.join(s.home, ".cache")}, without ${root})`));
+});
+
+test("every cache that env.zsh routes has its default location in the list", () => {
+  const shell = fs.readFileSync(path.join(plugin, "machine/env.zsh"), "utf8");
+  const routes = [...shell.matchAll(/^\s*__cd_route (\w+) "([^"]+)"/gm)].map((m) => ({ name: m[1], place: m[2] }));
+  assert.ok(routes.length > 20, "routes in env.zsh");
+  for (const { name } of routes) assert.ok(CACHE_VARIABLES.includes(name), `the check reads ${name}`);
+  const caches = routes.filter(({ place }) => /\/(?:deps\/.+|builds\/DerivedData)$/.test(place)).map(({ name }) => name);
+  assert.deepEqual(caches.sort(), Object.keys(DEFAULT_LOCATIONS).sort());
+});
+
+test("report counts the folders of agent sessions that have been unchanged for two weeks", (t) => {
+  const s = sim(), keys = { old: "c-0123456789ab", recent: "x-0123456789ab", own: "x-c0d1e2f3a4b5" };
+  s.env = agent(routed(s, true));
+  mk(path.join(s.ext, "scratch", keys.old, "tmp/file"), "12345");
+  mk(path.join(s.int, "builds", keys.old, "file"), "123");
+  mk(path.join(s.ext, "scratch", keys.own, "tmp/file"), "1");
+  mk(path.join(s.ext, "builds/shell/file"), "1");
+  const recent = mk(path.join(s.ext, "builds", keys.recent, "file"), "1");
+  // ctime cannot be set, so the clock moves on instead; the recent folder gets a file time close to it.
+  const now = Date.now() + 20 * 86400000;
+  fs.utimesSync(recent, now / 1000, now / 1000 - 86400);
+  t.mock.method(Date, "now", () => now);
+  const result = report(s.env), { sessions } = result;
+  assert.deepEqual([sessions.count, sessions.bytes, sessions.error], [2, 8, undefined]);
+  assert.ok(sessions.allocated > 0 && sessions.oldest < now - 14 * 86400000);
+  assert.match(reportText(result), /^old agent folders: 2 unchanged for 14 days, .*, oldest \d{4}-\d\d-\d\d$/m);
+  assert.match(reportText(result), /Remove them by hand/);
+  assert.equal(report(s.env, { check: true }).sessions, null);
+  t.mock.restoreAll();
+  assert.equal(report(s.env).sessions.count, 0);
+  assert.doesNotMatch(reportText(report(s.env)), /old agent folders/);
 });
 
 test("report skips vanished entries and counts unreadable ones, while a plain walk stays strict", (t) => {
@@ -259,7 +358,7 @@ test("report counts a folder that cannot be listed and keeps an error on the roo
   assert.equal(report(s.env).roots[0].error, undefined);
   code = "EPERM";
   refused = s.int;
-  assert.deepEqual(report(s.env).roots[0], { path: s.int, bytes: null, error: "EPERM" });
+  assert.deepEqual(report(s.env).roots[0], { name: "internal", path: s.int, bytes: null, error: "EPERM" });
 });
 
 test("report measures the target of a linked cache root under its configured path", () => {
@@ -270,7 +369,7 @@ test("report measures the target of a linked cache root under its configured pat
   assert.equal(root.path, s.int);
   assert.equal(root.bytes, 4321);
   fs.rmSync(target, { recursive: true });
-  assert.deepEqual(report(s.env).roots[0], { path: s.int, bytes: null, error: "ENOENT" });
+  assert.deepEqual(report(s.env).roots[0], { name: "internal", path: s.int, bytes: null, error: "ENOENT" });
 });
 
 test("report closes each directory before opening a nested directory", (t) => {
@@ -380,41 +479,124 @@ test("report --check fails when the attached drive has no cache folder and passe
 
 test("report --check rejects each escaped cache variable in terminal and agent shells", () => {
   const s = sim();
-  for (const agent of [false, true]) {
-    s.env = routed(s, true);
-    if (agent) Object.assign(s.env, { CODEX_THREAD_ID: "report-thread", CLEAN_DEV_SCRATCH: path.join(s.ext, "scratch", "own"),
-      TMPDIR: path.join(s.ext, "scratch", "own", "tmp") });
+  for (const isAgent of [false, true]) {
+    s.env = isAgent ? agent(routed(s, true)) : routed(s, true);
+    assert.deepEqual(report(s.env).routing, []);
     for (const name of CACHE_VARIABLES) {
       const env = { ...s.env, [name]: path.join(s.home, "escaped") };
-      assert.ok(report(env).routing.some((r) => r.name === name), name);
+      assert.deepEqual(report(env, { check: true }).routing.map((r) => r.name), [name]);
     }
     s.env.npm_config_cache = path.join(s.home, ".npm");
     const before = snapshot(s.root);
     const run = cli(s, ["report", "--check"]);
     assert.equal(run.status, 1);
-    assert.match(run.stdout, /routing: npm_config_cache=.*\(outside root\)/);
-    console.log(`negative routing (${agent ? "agent" : "terminal"}): exit ${run.status}; ${run.stdout.split("\n").find((line) => line.includes("npm_config_cache"))}`);
+    assert.match(run.stdout, /routing: npm_config_cache=.*\(outside root; set outside env\.zsh, in a start-up file or by a parent process\)/);
+    console.log(`negative routing (${isAgent ? "agent" : "terminal"}): exit ${run.status}; ${run.stdout.split("\n").find((line) => line.includes("npm_config_cache"))}`);
     assert.deepEqual(snapshot(s.root), before);
   }
 });
 
-test("terminal macOS TMPDIR passes; agent TMPDIR must be its own scratch tmp", () => {
+test("a shell from before a mode change is told once to open a new shell, and a real override stays visible", () => {
+  for (const mounted of [true, false]) {
+    const s = sim({ mounted }), was = mounted ? "internal" : "external", is = mounted ? "external" : "internal";
+    fs.mkdirSync(s.int, { recursive: true });
+    s.env = { ...routed(s, !mounted), CLEAN_DEV_MODE: was, CLEAN_DEV_STAMP: `${was}|${mounted ? s.int : s.ext}|` };
+    fs.rmSync(mounted ? s.int : s.vol, { recursive: true, force: true });
+    s.env.PIP_CACHE_DIR = path.join(s.home, "mine");
+    const run = cli(s, ["report", "--check"]);
+    assert.equal(run.status, 1, run.stderr);
+    const lines = run.stdout.trimEnd().split("\n");
+    assert.equal(lines[0], `warning: this shell was started in ${was} mode, storage is now ${is}; open a new shell`);
+    const rows = lines.filter((line) => line.startsWith("routing: "));
+    assert.equal(rows.length, 2, run.stdout);
+    assert.ok(rows[0].includes("DEVCACHE, ") && rows[0].includes("GOCACHE, "));
+    assert.ok(rows[1].startsWith(`routing: PIP_CACHE_DIR=${s.env.PIP_CACHE_DIR} `));
+    assert.equal(JSON.parse(cli(s, ["report", "--check", "--json"]).stdout).routing.length, CACHE_VARIABLES.length);
+  }
+  const s = sim(), old = path.join(s.vol, "dev/old-cache");
+  s.env = { ...routed(s, true), DEVCACHE: old, CLEAN_DEV_MODE: "external" };
+  assert.equal(report(s.env, { check: true }).warnings[0], `this shell was started with the cache root ${old}, which is now ${s.ext}; open a new shell`);
+  // The stamp shows that the shell is current and that only the variable was changed afterwards.
+  s.env.CLEAN_DEV_STAMP = `external|${s.ext}|`;
+  const changed = report(s.env, { check: true });
+  assert.deepEqual(changed.warnings, []);
+  assert.match(changed.routing[0].reason, /set outside env\.zsh/);
+});
+
+test("terminal macOS TMPDIR passes; an agent's folders must be those of its own session", () => {
   const s = sim();
   s.env = routed(s, true);
   assert.equal(cli(s, ["report", "--check"]).status, 0);
   for (const harness of ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"]) {
-    s.env[harness] = "report-session";
-    s.env.CLEAN_DEV_SCRATCH = path.join(s.ext, "scratch", "own");
-    for (const bad of ["/var/folders/terminal/T/", path.join(s.ext, "scratch", "other", "tmp"), path.join(s.ext, "deps", "tmp")]) {
-      s.env.TMPDIR = bad;
-      const run = cli(s, ["report", "--json", "--check"]);
+    const own = agent(s.env, harness), other = agent(s.env, harness, "another-session-0001");
+    assert.equal(cli({ ...s, env: own }, ["report", "--check"]).status, 0);
+    for (const bad of ["/var/folders/terminal/T/", other.TMPDIR, path.join(s.ext, "deps", "tmp"), "relative/tmp", ""]) {
+      const run = cli({ ...s, env: { ...own, TMPDIR: bad } }, ["report", "--json", "--check"]);
       assert.equal(run.status, 1);
-      assert.ok(JSON.parse(run.stdout).routing.some((r) => r.name === "TMPDIR"));
+      assert.deepEqual(JSON.parse(run.stdout).routing, [{ name: "TMPDIR", value: bad, reason: `not this session's temporary folder; expected ${own.TMPDIR}` }]);
     }
-    s.env.TMPDIR = path.join(s.env.CLEAN_DEV_SCRATCH, "tmp");
-    assert.equal(cli(s, ["report", "--check"]).status, 0);
-    delete s.env[harness];
+    // An agent started from another agent's shell inherits all three from it.
+    const inherited = report({ ...other, [harness]: own[harness] }, { check: true }).routing;
+    assert.deepEqual(inherited.map((r) => r.name), ["CLEAN_DEV_SCRATCH", "CLEAN_DEV_BUILDS", "TMPDIR"]);
   }
+});
+
+test("report --check examines the selected root and the routed folders without creating them", () => {
+  const s = sim({ mounted: false });
+  s.env = routed(s, false);
+  const rows = () => report(s.env, { check: true }).routing;
+  // Missing folders are fine as long as they can be created.
+  fs.rmdirSync(s.int);
+  assert.deepEqual(rows(), []);
+  mk(s.int, "a file");
+  assert.deepEqual(rows(), [{ name: "INTERNAL_ROOT", value: s.int, reason: "is not a folder" }]);
+  fs.unlinkSync(s.int);
+  const gone = path.join(s.home, "gone");
+  fs.symlinkSync(gone, s.int);
+  assert.deepEqual(rows(), [{ name: "INTERNAL_ROOT", value: s.int, reason: "is a broken link" }]);
+  fs.unlinkSync(s.int);
+  const file = mk(path.join(s.int, "deps/GOCACHE"), "a file");
+  s.env.GOMODCACHE = path.join(file, "mod");
+  assert.deepEqual(rows(), [{ name: "GOCACHE", value: file, reason: "is not a folder" },
+    { name: "GOMODCACHE", value: s.env.GOMODCACHE, reason: `cannot be created: ${file} is not a folder` }]);
+  assert.equal(cli(s, ["report", "--check"]).status, 1);
+});
+
+test("report --check fails when the selected root is not writable", { skip: process.getuid?.() === 0 && "root may write everywhere" }, () => {
+  const s = sim({ mounted: false });
+  s.env = routed(s, false);
+  fs.chmodSync(s.int, 0o500);
+  try {
+    assert.deepEqual(report(s.env, { check: true }).routing, [{ name: "INTERNAL_ROOT", value: s.int, reason: "is not writable (no permission)" }]);
+  } finally { fs.chmodSync(s.int, 0o700); }
+});
+
+test("report compares the work root of the shell with the policy", () => {
+  const s = sim();
+  s.env = routed(s, true);
+  const { work } = report(s.env, { check: true });
+  assert.ok(reportText(report(s.env, { check: true })).includes(`\nwork root: ${work}`));
+  assert.deepEqual(report({ ...s.env, CLEAN_DEV_WORK: work }, { check: true }).routing, []);
+  // A setting changed after this shell had started.
+  fs.appendFileSync(s.config, `\nDEV_EXTERNAL=${s.vol}/other\n`);
+  const now = path.join(s.vol, "other/work");
+  fs.mkdirSync(now, { recursive: true });
+  assert.deepEqual(report({ ...s.env, CLEAN_DEV_WORK: work }, { check: true }).routing,
+    [{ name: "CLEAN_DEV_WORK", value: work, reason: `the work root is now ${now}; open a new shell` }]);
+});
+
+test("a layout error fails the check, and warnings do not", () => {
+  const s = sim();
+  s.env = { ...routed(s, true), CLEAN_DEV_VERSION: VERSION };
+  assert.deepEqual(report(s.env, { check: true }).warnings, []);
+  s.env.CLEAN_DEV_VERSION = "1.0.0";
+  const old = cli(s, ["report", "--check"]);
+  assert.equal(old.status, 0, old.stdout + old.stderr);
+  assert.match(old.stdout, /^warning: this shell loaded env\.zsh of release 1\.0\.0, .*install\.sh --config/m);
+  fs.appendFileSync(s.config, '\nDEV_LAYOUT="records nonsense Paperwork"\n');
+  const run = cli(s, ["report", "--check"]);
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /^policy: .*layout class of records/m);
 });
 
 test("report detects relative paths, prefix lookalikes and redirected routed caches", () => {
@@ -423,12 +605,16 @@ test("report detects relative paths, prefix lookalikes and redirected routed cac
   const outside = path.join(s.root, "outside");
   fs.mkdirSync(outside);
   fs.symlinkSync(outside, path.join(s.ext, "redirect"));
-  for (const value of ["relative/cache", `${s.ext}-other/npm`, path.join(s.ext, "redirect", "missing")]) {
-    assert.ok(report({ ...s.env, npm_config_cache: value }).routing.some((r) => r.name === "npm_config_cache"));
+  // The target of this link is on a disk that is away: the link still leads out of the root.
+  fs.symlinkSync(path.join(s.root, "away"), path.join(s.ext, "dangling"));
+  for (const value of ["relative/cache", `${s.ext}-other/npm`, path.join(s.ext, "redirect", "missing"),
+    path.join(s.ext, "dangling"), path.join(s.ext, "dangling", "npm")]) {
+    assert.ok(report({ ...s.env, npm_config_cache: value }).routing.some((r) => r.name === "npm_config_cache" && r.reason.startsWith("outside root")), value);
   }
+  for (const name of ["redirect", "dangling"]) fs.unlinkSync(path.join(s.ext, name));
   fs.symlinkSync(outside, path.join(s.ext, "link"));
   mk(path.join(outside, "large"), "not counted in root");
-  assert.equal(report(s.env).roots[1].bytes, 2 * Buffer.byteLength(outside));
+  assert.equal(report(s.env).roots[1].bytes, Buffer.byteLength(outside));
 });
 
 test("report rejects apply and unsupported arguments without writes", () => {
@@ -493,20 +679,23 @@ test("report and shell routing agree on agent ID boundaries and Claude precedenc
     "123456789012-STUB", "123456789012_null_id", "é123456789012", "bad/123456789012"];
   const accepted = ["maintree0001", "019a2b3c-4d5e-7f60-8a9b-c0d1e2f3a4b5", "myplaceholder123", "id-MixedCase123"];
   for (const harness of ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"]) {
-    for (const [ids, agent] of [[rejected, false], [accepted, true]]) for (const id of ids) {
-      const env = { ...s.env, [harness]: id, CLEAN_DEV_SCRATCH: path.join(s.ext, "scratch", "own") };
-      assert.equal(report(env).routing.some((r) => r.name === "TMPDIR"), agent, `${harness}=${id}`);
+    for (const [ids, accept] of [[rejected, false], [accepted, true]]) for (const id of ids) {
+      const env = { ...s.env, [harness]: id }, result = report(env, { check: true });
+      assert.equal(result.routing.some((r) => r.name === "TMPDIR"), accept, `${harness}=${id}`);
+      // A rejected ID is named without its value; no ID at all is a terminal.
+      assert.equal(result.warnings.length, id && !accept ? 1 : 0, `${harness}=${id}`);
+      if (id && !accept) assert.ok(result.warnings[0].startsWith(`${harness} is set but rejected (`) && !result.warnings[0].includes(id), result.warnings[0]);
       if (id === "KEY1" || id === accepted[1]) {
         const run = cli({ ...s, env }, ["report", "--check"]);
-        assert.equal(run.status, agent ? 1 : 0, run.stdout + run.stderr);
+        assert.equal(run.status, accept ? 1 : 0, run.stdout + run.stderr);
         console.log(`ID check ${harness}=${id}: exit ${run.status}`);
       }
-      env.TMPDIR = path.join(env.CLEAN_DEV_SCRATCH, "tmp");
-      assert.equal(report(env).routing.length, 0, `correct scratch: ${harness}=${id}`);
+      if (accept) assert.deepEqual(report(agent(s.env, harness, id), { check: true }).routing, [], `correct scratch: ${harness}=${id}`);
     }
   }
-  const base = { ...s.env, CODEX_THREAD_ID: accepted[1] };
-  assert.equal(report({ ...base, CLAUDE_CODE_SESSION_ID: "KEY1" }).routing.length, 0, "nonempty Claude ID takes precedence even if rejected");
+  const base = { ...s.env, CODEX_THREAD_ID: accepted[1] }, claude = report({ ...base, CLAUDE_CODE_SESSION_ID: "KEY1" }, { check: true });
+  assert.equal(claude.routing.length, 0, "nonempty Claude ID takes precedence even if rejected");
+  assert.match(claude.warnings[0], /shorter than 12 characters.*CODEX_THREAD_ID is not used/);
   assert.ok(report({ ...base, CLAUDE_CODE_SESSION_ID: "" }).routing.some((r) => r.name === "TMPDIR"), "empty Claude ID falls back to Codex");
 });
 
@@ -514,7 +703,7 @@ test("report gives no external free space for a same-device folder that is not a
   const s = sim({ mounted: true }); delete s.env.DEV_STORAGE_VOLUME_TEST;
   const external = report(s.env).drives.find((d) => d.name === "external");
   assert.equal(external.free, null);
-  assert.match(reportText(report(s.env)), /external free: Unavailable/);
+  assert.match(reportText(report(s.env)), /external free: not connected/);
 });
 
 test("report text aligns terminal values, stacks narrow rows and preserves complete paths", () => {
@@ -524,12 +713,13 @@ test("report text aligns terminal values, stacks narrow rows and preserves compl
   assert.equal(formatGiB(null), "Unavailable");
   const longPath = `/fixture/${"long-directory/".repeat(8)}cache`;
   const result = {
-    mode: "internal", root: "/fixture/root",
+    mode: "internal", root: "/fixture/root", work: null,
     drives: [{ name: "internal", free: 1024 ** 3, path: "/fixture" },
       { name: "external", free: null, path: "/fixture/missing" }],
-    roots: [{ path: longPath, bytes: 1536 }], routing: [],
+    roots: [{ name: "internal", path: longPath, bytes: 9000, allocated: 1536 }],
+    routing: [{ name: "GOCACHE", value: "/fixture/\u001b[2Jcache\npolicy: none", reason: "outside root" }],
     caches: [{ path: "/fixture/cache", bytes: null, error: "incomplete: report time budget reached" }],
-    homes: [], errors: []
+    sessions: null, homes: [], warnings: [], errors: []
   };
   const before = JSON.stringify(result);
   const wide = reportText(result, { width: 80 });
@@ -542,6 +732,8 @@ test("report text aligns terminal values, stacks narrow rows and preserves compl
   assert.ok(narrow.includes(longPath));
   const redirected = reportText(result);
   assert.match(redirected, /internal free: 1 GiB \(\/fixture\)/);
-  assert.match(redirected, /root: 1\.5 KiB/);
+  assert.match(redirected, /^internal cache: 1\.5 KiB/m);
+  assert.match(redirected, /^work root: none usable$/m);
+  assert.ok(redirected.includes("\\u001b[2Jcache\\u000apolicy: none"), "control characters are escaped");
   assert.equal(JSON.stringify(result), before);
 });

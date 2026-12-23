@@ -4,23 +4,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { hookShimPath, hookShimText, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
+import { hookShimPath, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
+import { hookShimText } from "../runtime/lib/launch.mjs";
 import { installPackage, treeDigest } from "../installer.mjs";
-import { cli, sim, mk, plugin, privateSourceEnabled, privateTestSource, privateTestValue } from "./helpers.mjs";
+import { cli, sim, mk, needsPrivateSource, plugin, privateTestSource, privateTestValue, snapshot } from "./helpers.mjs";
 // Darwin-only: a test that spawns a real hook, CLI or installer, or runs installPackage, needs the kernel flock.
 const test = process.platform === "darwin" ? nodeTest : (name, ...a) => { const fn = a.at(-1), o = typeof a[0] === "object" ? a[0] : {}; return nodeTest(name, /\b(hook|cli|installPackage)\(|install\.sh|installer\.mjs|cd-hook|clean-development\.mjs/.test(String(fn)) ? { ...o, skip: "Darwin-only: spawns a real hook, CLI or installer (kernel flock)" } : o, fn); };
 
 const root = path.dirname(plugin);
 const python = process.env.CLEAN_DEV_TEST_PYTHON || ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].find((p) => fs.existsSync(p) && spawnSync(p, ["-I", "-c", "import tomllib"]).status === 0) || "python3";
 
-test("config rebuild carries live hook-state blocks rather than staged state", { skip: !privateTestSource("config_merge") || !fs.existsSync(privateTestSource("config_merge")) }, () => {
+test("config rebuild carries live hook-state blocks rather than staged state", { skip: needsPrivateSource }, () => {
   const s = sim({ mounted: false });
   const script = `import runpy,sys,tomllib\nm=runpy.run_path(sys.argv[1]); names=m['APP_MANAGED']; assert 'hooks.state' in names\nstaged='[hooks.state."slot"]\\nenabled = true\\n'\nlive='[hooks.state."slot"]\\nenabled = false\\nfuture_option = "keep"\\n'\nsb=m['blocks'](staged); lb=m['blocks'](live)\nout=''.join(t for k,t in sb if k and not m['family'](k,names)) + ''.join(t for k,t in lb if m['family'](k,('hooks.state',)))\nassert tomllib.loads(out)['hooks']['state']['slot'] == {'enabled':False,'future_option':'keep'}\n`;
   const r = spawnSync(python, ["-I", "-B", "-c", script, privateTestSource("config_merge")], { cwd: s.root, env: s.env, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
 });
 
-test("config installation refuses to reassign positional disabled state to changed hooks", { skip: !privateTestSource("config_install") || !fs.existsSync(privateTestSource("config_install")) }, () => {
+test("config installation refuses to reassign positional disabled state to changed hooks", { skip: needsPrivateSource }, () => {
   const s = sim({ mounted: false }), codex = path.join(s.home, ".codex"), staged = path.join(s.root, "staged");
   mk(path.join(codex, "hooks.json"), JSON.stringify({ hooks: { Stop: ["first", "second"] } }));
   mk(path.join(staged, "hooks.json"), JSON.stringify({ hooks: { Stop: ["second", "first"] } }));
@@ -29,26 +30,26 @@ test("config installation refuses to reassign positional disabled state to chang
   assert.equal(r.status, 0, r.stderr);
 });
 
-test("both installer previews and unknown flags leave a fabricated HOME byte-identical", () => {
+test("both installer previews and unknown flags leave a fabricated HOME as it is, folders and modes included", () => {
   const s = sim({ mounted: false });
-  const before = treeDigest(s.home);
+  const before = snapshot(s.home);
   for (const [file, shell, args, expected] of [
     [path.join(plugin, "install.sh"), "/bin/sh", ["--dry-run", "--config"], 0],
     [path.join(plugin, "install.sh"), "/bin/sh", ["--config", "--dry-run"], 0],
     [path.join(plugin, "install.sh"), "/bin/sh", ["--unknown"], 2],
-    ...(privateTestSource("secondary_installer") && fs.existsSync(privateTestSource("secondary_installer")) ? [
+    ...(privateTestSource("secondary_installer") ? [
       [privateTestSource("secondary_installer"), "/bin/bash", ["--dry-run"], 0],
       [privateTestSource("secondary_installer"), "/bin/bash", ["--unknown"], 2]
     ] : [])
   ]) {
     const r = spawnSync(shell, [file, ...args], { env: { ...s.env, CLEAN_DEV_NODE: process.execPath }, cwd: s.root, encoding: "utf8", timeout: 15000 });
     assert.equal(r.status, expected, r.stderr);
-    assert.equal(treeDigest(s.home), before, `${file} ${args} must not write HOME`);
+    assert.deepEqual(snapshot(s.home), before, `${file} ${args} must not write HOME`);
   }
 });
 
-// One install.sh --dry-run in its own process group, bounded at 15 s as before. Its preflight runs node --check on every
-// runtime file, about thirty Node starts in a row; beside the module suite that passed the bound at a load of 16 to 26.
+// One install.sh --dry-run in its own process group, bounded at 15 s. Its preflight starts Node, Python and two
+// shells a few times; beside the module suite an earlier, longer preflight passed the bound at a load of 16 to 26.
 // A run that reaches the bound is an incomplete observation: its whole group is killed and awaited, and it is
 // repeated, three runs at most. A run that finishes is judged strictly.
 function dryRunOnce(cwd, env) {
@@ -83,7 +84,7 @@ test("installer skips an unsupported local Node and rejects an invalid explicit 
   const s = sim({ mounted: false }), oldNode = path.join(s.home, ".local/bin/node"), fakeBin = path.join(s.root, "bin");
   const realNode = process.execPath;
   fs.mkdirSync(path.dirname(oldNode), { recursive: true });
-  mk(oldNode, '#!/bin/sh\nif [ "$1" = "-e" ]; then exit 1; fi\nexec "$REAL_NODE" "$@"\n');
+  mk(oldNode, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo v18.20.4; exit 0; fi\nexec "$REAL_NODE" "$@"\n');
   fs.chmodSync(oldNode, 0o755);
   const supported = mk(path.join(fakeBin, "node"), '#!/bin/sh\nexec "$REAL_NODE" "$@"\n');
   fs.chmodSync(supported, 0o755);
@@ -96,26 +97,6 @@ test("installer skips an unsupported local Node and rejects an invalid explicit 
   const unsupported = await dryRun(s.root, { ...env, CLEAN_DEV_NODE: oldNode }, "unsupported override");
   assert.equal(unsupported.status, 1);
   assert.match(unsupported.stderr, /CLEAN_DEV_NODE must be Node\.js 20\.12 or later/);
-});
-
-test("runtime launchers skip an unsupported preferred Node before using a supported local Node", () => {
-  const s = sim({ mounted: false }), runtime = path.join(s.root, "runtime");
-  fs.mkdirSync(path.join(runtime, "bin"), { recursive: true });
-  for (const file of ["clean-development", "cd-hook"]) fs.copyFileSync(path.join(plugin, "runtime", "bin", file), path.join(runtime, "bin", file));
-  const oldNode = path.join(s.home, "dev/machine/toolchains/node/current/bin/node"), log = path.join(s.root, "node-selection.log");
-  mk(oldNode, '#!/bin/sh\nif [ "$1" = "-e" ]; then exit 1; fi\nprintf old >> "$NODE_SELECTION_LOG"\nexec "$REAL_NODE" "$@"\n'); fs.chmodSync(oldNode, 0o755);
-  const supported = mk(path.join(s.home, ".local/bin/node"), '#!/bin/sh\nif [ "$1" = "-e" ]; then exec "$REAL_NODE" "$@"; fi\nprintf supported >> "$NODE_SELECTION_LOG"\nexec "$REAL_NODE" "$@"\n'); fs.chmodSync(supported, 0o755);
-  const marker = path.join(s.root, "runtime-launched");
-  for (const file of ["clean-development.mjs", "cd-hook.mjs"])
-    mk(path.join(runtime, "bin", file), `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, ${JSON.stringify(file)});\n`);
-  const env = { ...s.env, PATH: "/usr/bin:/bin", REAL_NODE: process.execPath, NODE_SELECTION_LOG: log };
-  delete env.CLEAN_DEV_NODE;
-  for (const file of ["clean-development", "cd-hook"]) {
-    const r = spawnSync("/bin/sh", [path.join(runtime, "bin", file), "session-start", "claude"], { cwd: s.root, env, encoding: "utf8", timeout: 10000 });
-    assert.equal(r.status, 0, `${file}: ${r.stderr}`);
-    assert.equal(fs.readFileSync(marker, "utf8"), file === "clean-development" ? "clean-development.mjs" : "cd-hook.mjs");
-  }
-  assert.equal(fs.readFileSync(log, "utf8"), "supportedsupported", "unsupported preferred Node was skipped for both launchers");
 });
 
 test("stable hook shim exits successfully when its Node-backed launcher fails", () => {
@@ -194,7 +175,7 @@ test("standalone clones ignore neighboring private settings without an explicit 
   assert.ok(!preview.files.includes(path.join(s.home, "dev/machine/bin/colima")));
 });
 
-test("source environment extension retains host-only PATH and telemetry settings", { skip: !privateSourceEnabled }, () => {
+test("source environment extension retains host-only PATH and telemetry settings", { skip: needsPrivateSource }, () => {
   const s = sim({ mounted: false }), extension = path.join(s.home, "dev/machine/env.private.zsh");
   fs.mkdirSync(path.dirname(extension), { recursive: true });
   fs.mkdirSync(path.join(s.home, "dev/machine/bin"), { recursive: true });
@@ -253,9 +234,9 @@ test("hook merge preserves unrelated handlers, mode and recovery bytes; preview 
   ] }] } });
   mk(target, before); fs.chmodSync(target, 0o640);
   const args = ["-I", "-B", path.join(plugin, "fragments", "merge-hooks.py"), path.join(plugin, "fragments", "claude-hooks.json"), target];
-  const digest = treeDigest(s.home);
+  const untouched = snapshot(s.home);
   assert.equal(spawnSync(python, [...args, "--dry-run"], { env: s.env, encoding: "utf8" }).status, 0);
-  assert.equal(treeDigest(s.home), digest);
+  assert.deepEqual(snapshot(s.home), untouched);
   const r = spawnSync(python, args, { env: s.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr);
   const after = fs.readFileSync(target, "utf8"); assert.match(after, /unrelated-notifier/); assert.doesNotMatch(after, /0\.5\.0/);
   const updated = JSON.parse(after);
@@ -270,19 +251,15 @@ test("hook merge preserves unrelated handlers, mode and recovery bytes; preview 
   assert.equal(fs.readFileSync(target, "utf8"), after, "merge remains byte-idempotent");
 });
 
-test("hook merge refuses positional Codex disablement changes before any write", () => {
-  const s = sim({ mounted: false }), target = path.join(s.home, ".codex", "hooks.json");
-  mk(target, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "old" }] }] } }));
-  mk(path.join(s.home, ".codex", "config.toml"), `[hooks.state.${JSON.stringify(`${target}:stop:0:0`)}]\nenabled = false\ntrusted_hash = "old"\n`);
-  const before = treeDigest(s.home);
-  const r = spawnSync(python, ["-I", "-B", path.join(plugin, "fragments", "merge-hooks.py"), path.join(plugin, "fragments", "codex-hooks.json"), target], { env: s.env, encoding: "utf8" });
-  assert.equal(r.status, 1); assert.match(r.stderr, /positional/); assert.equal(treeDigest(s.home), before);
-});
-
-test("hook merge accepts [features] hooks = true with trust-hash-only state, and still refuses a top-level inline hooks table", () => {
+test("hook merge accepts [features] hooks = true with trust-hash-only state, and refuses a move under any spelling of a preference", () => {
   const s = sim({ mounted: false }), target = path.join(s.home, ".codex", "hooks.json"), config = path.join(s.home, ".codex", "config.toml");
   const merge = () => spawnSync(python, ["-I", "-B", path.join(plugin, "fragments", "merge-hooks.py"), path.join(plugin, "fragments", "codex-hooks.json"), target], { env: s.env, encoding: "utf8" });
-  mk(target, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "old" }] }] } }));
+  // The merge removes the first group, so the other hook moves from stop:1:0 to stop:0:0.
+  const document = JSON.stringify({ hooks: { Stop: [
+    { hooks: [{ type: "command", command: '"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" stop codex' }] },
+    { hooks: [{ type: "command", command: "old" }] }
+  ] } });
+  mk(target, document);
   // The supported Codex config shape: the hook feature switch and managed trust hashes.
   mk(config, `model = "x"\n\n[features]\nhooks = true\n\n[hooks.state]\n\n[hooks.state.${JSON.stringify(`${target}:stop:0:0`)}]\ntrusted_hash = "sha256:old"\n`);
   const r = merge();
@@ -295,34 +272,33 @@ test("hook merge accepts [features] hooks = true with trust-hash-only state, and
     `"hooks".state = { ${k} = { enabled = false } }\n`,
     `[hooks]\nstate.${k} = { enabled = false }\n`,
     `x = [\n[1, 2],\n]\nhooks = { state = { ${k} = { enabled = false } } }\n`,
-    // review: an escaped key, and a multiline string holding a bracket before the real state table.
+    // An escaped key, and a multiline string holding a bracket before the real state table.
     `"h\\u006foks" = { state = { ${k} = { enabled = false } } }\n[features]\nhooks = true\n`,
     `developer_instructions = """\n[\n"""\n\n[hooks.state.${k}]\nenabled = false\n`,
     "not toml = = =\n",
-    // review round 2: the identities Codex resolves to this file (trimmed, file: prefix, .. and symlink aliases).
+    // The identities Codex resolves to this file (trimmed, file: prefix, .. and symlink aliases).
     `[hooks.state]\n${JSON.stringify(` ${target}:stop:1:0 `)} = { enabled = false }\n`,
     `[hooks.state.${JSON.stringify(`file:${target}:stop:0:0`)}]\nenabled = false\n`,
     `[hooks.state.${JSON.stringify(`${path.dirname(target)}/../.codex/hooks.json:stop:0:0`)}]\nenabled = false\n`,
     `[hooks.state.${JSON.stringify(`${s.home}/codex-alias/hooks.json:stop:0:0`)}]\nenabled = false\n`,
-    `[hooks.state.${k}]\ntrusted_hash = "a"\n\n[hooks.state.${JSON.stringify(` ${target}:stop:0:0`)}]\ntrusted_hash = "b"\n`
+    `[hooks.state.${JSON.stringify(`${target}:stop:1:0`)}]\ntrusted_hash = "a"\n`
   ]) {
     if (!fs.existsSync(path.join(s.home, "codex-alias"))) fs.symlinkSync(path.dirname(target), path.join(s.home, "codex-alias"));
     mk(config, text);
-    mk(target, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "old" }] }] } }));
+    mk(target, document);
     const refused = merge();
     assert.equal(refused.status, 1, text); assert.match(refused.stderr, /positional/);
   }
-  // State for another hooks file, a relative key (Codex never expands one), or trust hashes only, is no positional
-  // preference for this target.
+  // State for another hooks file or under a relative key (Codex never expands one) is no preference for this target.
   mk(config, `[hooks.state.".codex/hooks.json:stop:0:0"]\nenabled = false\n`);
-  mk(target, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "old" }] }] } }));
+  mk(target, document);
   assert.equal(merge().status, 0);
   mk(config, `developer_instructions = """\n[\n"""\nx = [\n[1, 2],\n]\n\n[features]\nhooks = true\n\n[hooks.state."/other/hooks.json:stop:0:0"]\nenabled = false\n`);
-  mk(target, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "old" }] }] } }));
+  mk(target, document);
   assert.equal(merge().status, 0);
   // macOS /usr/bin/python3 (3.9) has no tomllib: the merge refuses with the reason instead of guessing.
   if (fs.existsSync("/usr/bin/python3") && spawnSync("/usr/bin/python3", ["-I", "-c", "import tomllib"]).status !== 0) {
-    mk(target, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "old" }] }] } }));
+    mk(target, document);
     const old = spawnSync("/usr/bin/python3", ["-I", "-B", path.join(plugin, "fragments", "merge-hooks.py"), path.join(plugin, "fragments", "codex-hooks.json"), target], { env: s.env, encoding: "utf8" });
     assert.equal(old.status, 1); assert.match(old.stderr, /tomllib/);
   }
@@ -343,7 +319,7 @@ test("installation preserves policy overrides, retains immutable releases and ha
   assert.match(launcher, /node_ok\(\)/, "the installed launcher validates its Node path before use");
   assert.equal(installPackage(plugin, installEnv, { config: true }).digest, r.digest);
   mk(path.join(r.runtime, "unexpected-edit"), "different release bytes");
-  assert.throws(() => installPackage(plugin, s.env), /immutable release differs/);
+  assert.throws(() => installPackage(plugin, s.env), /already installed with other contents: .*\(first difference: unexpected-edit\).*Move that folder to the Trash/);
 });
 
 for (const phase of ["staged", "runtime-published", "file-0", "file-1", "layout-ready"]) {
@@ -352,7 +328,7 @@ for (const phase of ["staged", "runtime-published", "file-0", "file-1", "layout-
     const wrapper = mk(path.join(s.home, "dev", "machine", "bin", "clean-development"), "old wrapper\n");
     const envFile = mk(path.join(s.home, "dev", "machine", "env.zsh"), "# old env\n");
     const colimaFile = mk(path.join(s.home, "dev", "machine", "bin", "colima"), "old colima\n");
-    assert.throws(() => installPackage(plugin, s.env, { config: true, onPhase: (p) => { if (p === phase) throw new Error(`injected ${p}`); } }), /rolled-back/);
+    assert.throws(() => installPackage(plugin, s.env, { config: true, onPhase: (p) => { if (p === phase) throw new Error(`injected ${p}`); } }), /your previous files are active again; nothing else to do/i);
     assert.equal(fs.readFileSync(wrapper, "utf8"), "old wrapper\n");
     assert.equal(fs.readFileSync(envFile, "utf8"), "# old env\n");
     assert.equal(fs.readFileSync(colimaFile, "utf8"), "old colima\n");
@@ -367,7 +343,12 @@ test("rollback never overwrites a new user edit after activation", () => {
   const wrapper = mk(path.join(s.home, "dev", "machine", "bin", "clean-development"), "old\n");
   assert.throws(() => installPackage(plugin, s.env, { onPhase: (p) => {
     if (p === "file-0") { mk(wrapper, "concurrent user edit\n"); throw new Error("injected conflict"); }
-  } }), /recovery-required/);
+  } }), (error) => {
+    assert.ok(error.message.startsWith("install failed: injected conflict. "), error.message);
+    assert.ok(error.message.includes(`not restored: ${wrapper}.`), error.message);
+    assert.match(error.message, /installer\.mjs' --recover \S+ --accept-current .*Receipt: \S+receipt\.json$/);
+    return true;
+  });
   assert.equal(fs.readFileSync(wrapper, "utf8"), "concurrent user edit\n");
 });
 
@@ -426,7 +407,7 @@ test("a stray .DS_Store in an installed release folder does not make the install
   assert.equal(again.status, "committed");
   assert.equal(again.digest, first.digest);
   mk(path.join(first.runtime, "unexpected-edit"), "different release bytes");
-  assert.throws(() => installPackage(plugin, s.env), /immutable release differs/);
+  assert.throws(() => installPackage(plugin, s.env), /already installed with other contents: .*\(first difference: unexpected-edit\).*Move that folder to the Trash/);
 });
 
 test("a source runtime holding .DS_Store files installs a release that carries none", () => {
@@ -444,8 +425,8 @@ test("a source runtime holding .DS_Store files installs a release that carries n
   assert.equal(treeDigest(r.runtime), r.digest);
 });
 
-// An install holding the previous release (same version, older bytes) must accept and activate this one. Changing
-// runtime or installer bytes without a version bump fails here with "immutable release differs".
+// An install that holds an older release must accept and activate this one. The older one is a stand-in made from the
+// current files, so this cannot notice a change without a new version: scripts/check-release.mjs compares with the tag.
 test("an install holding the 1.1.0 release accepts and activates the current release", () => {
   const s = sim({ mounted: false }), previous = "1.1.0", old = path.join(s.root, "previous-package");
   assert.notEqual(VERSION, previous, "the current release must not reuse the previous release's version");
@@ -484,7 +465,7 @@ test("an install holding 2.1.0 (before lanes) accepts the current release and ru
   const proj = path.join(s.root, "lanes-proj"); mk(path.join(proj, ".git", "HEAD"), "ref: refs/heads/main\n");
   mk(path.join(proj, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { t: { host: "linux", cmd: "make test" } } }));
   const lanes = spawnSync(bin, ["lanes", "--project", proj], { cwd: s.root, env, encoding: "utf8", timeout: 10000 });
-  assert.equal(lanes.status, 0, lanes.stderr); assert.match(lanes.stdout, /cd .*lanes-proj && make test/);
+  assert.equal(lanes.status, 0, lanes.stderr); assert.match(lanes.stdout, /cd .*lanes-proj && eval 'make test'/);
   const hook = spawnSync(hookShimPath(s.env), ["session-start", "claude"], { cwd: proj, env, encoding: "utf8", timeout: 10000 });
   assert.equal(hook.status, 0, hook.stderr); assert.match(hook.stdout, /; lanes: linux 1, windows 0, mac 0/);
 });
@@ -574,8 +555,10 @@ test("installer recovery can record a reviewed user edit without overwriting it"
   const recoverArgs = [path.join(src, "install.sh"), "--recover", id];
   const recoverEnv = { ...s.env, CLEAN_DEV_NODE: process.execPath };
   const first = spawnSync("/bin/sh", recoverArgs, { cwd: s.root, env: recoverEnv, encoding: "utf8", timeout: 10000 });
-  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.status, 1, "half restored is no success");
   assert.equal(JSON.parse(first.stdout).status, "recovery-required");
+  assert.ok(first.stderr.includes(`not restored: ${envFile}.`), first.stderr);
+  assert.ok(first.stderr.includes(`--recover ${id} --accept-current`), first.stderr);
   assert.throws(() => installPackage(src, s.env), /unfinished install transaction/);
   const accepted = spawnSync("/bin/sh", [...recoverArgs, "--accept-current"], { cwd: s.root, env: recoverEnv, encoding: "utf8", timeout: 10000 });
   assert.equal(accepted.status, 0, accepted.stderr);
@@ -597,7 +580,7 @@ test("rollback restores file mode even when old and new activation bytes are ide
   installPackage(plugin, s.env);
   const wrapper = path.join(s.home, "dev", "machine", "bin", "clean-development");
   fs.chmodSync(wrapper, 0o600);
-  assert.throws(() => installPackage(plugin, s.env, { onPhase: (phase) => { if (phase === "file-0") throw new Error("mode rollback fixture"); } }), /rolled-back/);
+  assert.throws(() => installPackage(plugin, s.env, { onPhase: (phase) => { if (phase === "file-0") throw new Error("mode rollback fixture"); } }), /Your previous files are active again; nothing else to do/);
   assert.equal(fs.statSync(wrapper).mode & 0o777, 0o600);
 });
 
@@ -631,10 +614,10 @@ test("hook merge refuses customised stale handlers and preserves all bytes on fa
     const s = sim({ mounted: false }), target = path.join(s.home, ".claude", "settings.json");
     const before = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } });
     mk(target, before);
-    const digest = treeDigest(s.home);
+    const untouched = snapshot(s.home);
     const r = spawnSync(python, ["-I", "-B", path.join(plugin, "fragments/merge-hooks.py"), path.join(plugin, "fragments/claude-hooks.json"), target], { env: s.env, encoding: "utf8" });
     assert.equal(r.status, 1); assert.match(r.stderr, /customized managed command requires review: Stop/);
-    assert.equal(treeDigest(s.home), digest); assert.equal(fs.readFileSync(target, "utf8"), before);
+    assert.deepEqual(snapshot(s.home), untouched); assert.equal(fs.readFileSync(target, "utf8"), before);
   }
 });
 
@@ -753,8 +736,8 @@ for (const phase of ["rollback-recorded", "file-3", "layout-ready"]) {
       assert.match(fs.readFileSync(record, "utf8"), /--rollback/);
       throw new Error(`injected ${phase}`);
     } }), (error) => {
-      assert.match(error.message, new RegExp(`injected ${phase}; transaction rolled-back`));
-      if (phase === "rollback-recorded") console.log(`negative activation: ${error.message.split(", recovery bytes:")[0]}`);
+      assert.match(error.message, new RegExp(`^install failed: injected ${phase}\\. Your previous files are active again; nothing else to do\\.`));
+      if (phase === "rollback-recorded") console.log(`negative activation: ${error.message.split(" Receipt:")[0]}`);
       return true;
     });
     assert.deepEqual(rollbackRecords(s, recordDir), []);
@@ -784,7 +767,7 @@ for (const recovery of ["automatic restore", "explicit recovery"]) {
         if (phase !== "file-3") return;
         makeReadOnly();
         throw new Error("injected restore with read-only records");
-      } }), /injected restore with read-only records; transaction rolled-back/);
+      } }), /injected restore with read-only records\. Your previous files are active again/);
     } else {
       const script = `import { installPackage } from ${JSON.stringify(pathToFileURL(sourceInstaller).href)};
         installPackage(${JSON.stringify(plugin)}, process.env, { config: true, recordDir: ${JSON.stringify(recordDir)},
@@ -816,7 +799,7 @@ for (const recovery of ["automatic restore", "explicit recovery"]) {
 
 test("recorded rollback command restores a committed upgrade after the package copy is deleted", () => {
   const s = legacyRelease(), src = path.join(s.root, "package copy");
-  for (const name of ["runtime", "machine", "scripts", "fragments", "installer.mjs", "install-lock.mjs"])
+  for (const name of ["runtime", "machine", "fragments", "installer.mjs", "install-lock.mjs"])
     fs.cpSync(path.join(plugin, name), path.join(src, name), { recursive: true });
   mk(path.join(src, "VERSION"), `${VERSION}\n`);
   const install = spawnSync(process.execPath, [path.join(src, "installer.mjs"), "--config"], {
@@ -852,7 +835,7 @@ for (const mounted of [false, true]) {
     const s = sim({ mounted, volume: "FixtureDisk" });
     const src = path.join(s.root, "package"), env = { ...s.env, CLEAN_DEV_NODE: process.execPath };
     fs.mkdirSync(src);
-    for (const name of ["runtime", "machine", "scripts", "fragments", "installer.mjs", "install-lock.mjs", "install.sh"])
+    for (const name of ["runtime", "machine", "fragments", "installer.mjs", "install-lock.mjs", "install.sh"])
       fs.cpSync(path.join(plugin, name), path.join(src, name), { recursive: true });
     const hookSettings = [
       mk(path.join(s.home, ".claude/settings.json"), '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"existing-claude"}]}]}}\n'),
@@ -915,12 +898,12 @@ test("upgrade refuses customised hooks and Codex preferences before switching an
     const original = fs.readFileSync(target);
     if (refusal === "custom-command") fs.writeFileSync(target, original.toString().replace('stop claude', 'stop claude --custom'));
     else fs.appendFileSync(target, `\n[hooks.state.${JSON.stringify(`${s.hooks.codex}:stop:0:0`)}]\nenabled = false\n`);
-    const before = treeDigest(s.home);
+    const before = snapshot(s.home);
     assert.throws(() => installPackage(plugin, s.env), (error) => {
       assert.match(error.message, /customized managed command|positional disablement/);
       console.log(`negative ${refusal}: ${error.message.trim()}`); return true;
     });
-    assert.equal(treeDigest(s.home), before);
+    assert.deepEqual(snapshot(s.home), before);
     fs.writeFileSync(target, original); assert.equal(installPackage(plugin, s.env).status, "committed");
   }
 });
@@ -952,10 +935,10 @@ test("record-dir CLI supports quoted paths outside home, previews without writes
   const run = (args) => spawnSync(process.execPath, [path.join(plugin, "installer.mjs"), ...args], {
     cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000
   });
-  const before = treeDigest(s.root);
+  const before = snapshot(s.root);
   const preview = run(["--dry-run", "--record-dir", path.basename(recordDir)]);
   assert.equal(preview.status, 0, preview.stderr);
-  assert.equal(treeDigest(s.root), before);
+  assert.deepEqual(snapshot(s.root), before);
   for (let i = 0; i < 2; i++) {
     const installed = run(["--record-dir", path.basename(recordDir)]);
     assert.equal(installed.status, 0, installed.stderr);
@@ -973,7 +956,7 @@ test("record-dir CLI supports quoted paths outside home, previews without writes
 });
 
 test("record-dir option refuses missing values and recovery combinations without writes", () => {
-  const s = sim(), before = treeDigest(s.root);
+  const s = sim(), before = snapshot(s.root);
   for (const args of [["--record-dir"], ["--record-dir", "--config"],
     ["--record-dir", s.root, "--recover", "id"], ["--rollback", "id", "--record-dir", s.root]]) {
     const result = spawnSync(process.execPath, [path.join(plugin, "installer.mjs"), ...args], { env: s.env, encoding: "utf8", timeout: 10000 });
@@ -981,7 +964,7 @@ test("record-dir option refuses missing values and recovery combinations without
     assert.match(result.stderr, /needs a directory|cannot be combined/);
     console.log(`negative record-dir options: ${result.stderr.trim()}`);
   }
-  assert.equal(treeDigest(s.root), before);
+  assert.deepEqual(snapshot(s.root), before);
 });
 
 
@@ -998,8 +981,8 @@ test("rollback record publication failure preserves activation and permits retry
   };
   try {
     assert.throws(() => installPackage(plugin, s.env, { recordDir }), (error) => {
-      assert.match(error.message, /EEXIST.*transaction rolled-back/s);
-      console.log(`negative record collision: ${error.message.split(", recovery bytes:")[0]}`);
+      assert.match(error.message, /EEXIST.*Your previous files are active again/s);
+      console.log(`negative record collision: ${error.message.split(" Receipt:")[0]}`);
       return true;
     });
   } finally { fs.linkSync = link; }

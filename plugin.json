@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "clean-development",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "Storage routing, a read-only report and approved, Trash-only cleanup for macOS development workstations. Hook setup is separate from plugin installation.",
   "author": {
     "name": "MAGRATHEAN UK LTD",

@@ -1,5 +1,4 @@
-// 1.1.2: cleanup must be safe to run on a busy machine (kernel lock, signal relay, project scope, budgets).
-// Each "finding N" test reproduces a finding of the 1.1.2 review (cd-scan-safety-review) and failed before its fix.
+// Cleanup must be safe to run on a busy machine: kernel lock, signal relay, project scope, budgets.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -10,14 +9,16 @@ import { pathToFileURL } from "node:url";
 import nodeCrypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { NO_MAINTENANCE, cli, mk, runtime, sim } from "./helpers.mjs";
-import { cleanup, cleanupText, applyCleanup } from "../runtime/lib/cleanup.mjs";
-import { BudgetError, walk } from "../runtime/lib/report.mjs";
+import { cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
+import { applyCleanup } from "../runtime/lib/apply.mjs";
+import { BudgetError, walk } from "../runtime/lib/fsutil.mjs";
 import { stateDir } from "../runtime/lib/conf.mjs";
 
 const DAY = 86400000;
 const LOCKF = "/usr/bin/lockf";
 const future = () => Date.now() + 40 * DAY;
 const darwin = process.platform === "darwin" && fs.existsSync(LOCKF) ? {} : { skip: "needs macOS lockf" };
+const BUSY = /^clean-development: busy: .*scan\.lock\n$/;
 const lockFile = (s) => path.join(stateDir(s.env), "scan.lock");
 
 function setup() {
@@ -48,6 +49,13 @@ if (process.env.TEST_SLOW_MS && (!process.env.TEST_CHILD_ONLY || process.env.CLE
   return s;
 }
 function folder(p) { mk(path.join(p, "nested", "file"), "12345"); return p; }
+// One item that every run offers: a finished job of a known repository.
+function finishedJob(s) {
+  fs.mkdirSync(path.join(s.home, "dev", "source", "app"), { recursive: true });
+  const job = folder(path.join(s.work, "jobs", "app", "done"));
+  mk(path.join(job, ".done"));
+  return job;
+}
 const paths = (result, kind) => result.items.filter((r) => !kind || r.kind === kind).map((r) => r.path);
 function declare(project, config) {
   let index = 0;
@@ -142,16 +150,16 @@ test("quiet chat output with unknown owner survives preview and apply in either 
 
 // Lock (findings 1 and 2)
 
-test("finding 1: the lock is a kernel lock: an outside holder makes every heavy command exit 75 busy, its death frees it, file content is irrelevant", darwin, async () => {
+test("the lock is a kernel lock: an outside holder makes every heavy command exit 75 busy, its death frees it, file content is irrelevant", darwin, async () => {
   const s = futureCli(setup());
-  folder(path.join(s.ext, "builds", "item"));
+  finishedJob(s);
   // An empty lock file held by lockf: the pid-file lock read this as half-written and reclaimed it.
   const release = await holdLock(s);
   try {
     for (const args of [["cleanup"], ["cleanup", "--json"], ["cleanup", "--apply", "0123456789ab"], ["report"], ["report", "--json"]]) {
       const run = cli(s, args);
       assert.equal(run.status, 75, `${args.join(" ")}: ${run.stderr}`);
-      assert.equal(run.stderr, "clean-development: busy\n");
+      assert.match(run.stderr, BUSY);
       assert.equal(run.stdout, "");
     }
     assert.equal(cli({ ...s, env: { ...s.env, DEVCACHE: s.ext } }, ["report", "--check"]).status, 0, "report --check takes no lock");
@@ -162,49 +170,49 @@ test("finding 1: the lock is a kernel lock: an outside holder makes every heavy 
   fs.writeFileSync(lockFile(s), JSON.stringify({ pid: process.pid, since: "2026-11-27T00:00:00.000Z" }));
   const run = cli(s, ["cleanup"]);
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /list: [0-9a-f]{12}\n?$/);
+  assert.match(run.stdout, /^list: [0-9a-f]{12}$/m);
   assert.equal(fs.existsSync(path.join(runtime, "lib", "lock.mjs")), false, "the pid-file lock module is gone");
 });
 
-test("finding 1: concurrent runs: exactly one gets the lock, the rest exit 75 at once", darwin, async () => {
+test("concurrent runs: exactly one gets the lock, the rest exit 75 at once", darwin, async () => {
   const s = futureCli(setup());
-  folder(path.join(s.ext, "builds", "item"));
+  finishedJob(s);
   const env = { ...s.env, TEST_SLOW_MS: "1500" };
   const runs = await Promise.all(Array.from({ length: 6 }, () => cliAsync(s, ["cleanup"], env).done));
   const ok = runs.filter((r) => r.code === 0), busy = runs.filter((r) => r.code === 75);
   assert.equal(ok.length, 1, JSON.stringify(runs));
   assert.equal(busy.length, 5, JSON.stringify(runs));
-  for (const r of busy) assert.equal(r.stderr, "clean-development: busy\n");
-  assert.match(ok[0].stdout, /list: [0-9a-f]{12}\n?$/);
+  for (const r of busy) assert.match(r.stderr, BUSY);
+  assert.match(ok[0].stdout, /^list: [0-9a-f]{12}$/m);
 });
 
-test("decision 2: without lockf the heavy commands refuse with 75 and never run unlocked; without taskpolicy they run under the lock alone", darwin, async () => {
+test("without lockf the heavy commands refuse with 2 and never run unlocked; without taskpolicy they run under the lock alone", darwin, async () => {
   const s = futureCli(setup());
-  folder(path.join(s.ext, "builds", "item"));
+  finishedJob(s);
   for (const args of [["cleanup"], ["report"]]) {
     const run = cli({ ...s, env: { ...s.env, CLEAN_DEV_LOCKF: path.join(s.root, "absent-lockf") } }, args);
-    assert.equal(run.status, 75, run.stderr);
-    assert.match(run.stderr, /^clean-development: busy: cannot take the scan lock \(.*absent-lockf.*\); refusing to run unlocked\n$/);
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stderr, /^clean-development: cannot take the scan lock \(.*absent-lockf.*\); refusing to run unlocked\n$/);
     assert.equal(run.stdout, "");
   }
   const { env } = fakeTaskpolicy(s, "exit 99");
   const missing = { ...env, CLEAN_DEV_TASKPOLICY: path.join(s.root, "absent-taskpolicy") };
   const run = cli({ ...s, env: missing }, ["cleanup"]);
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /list: [0-9a-f]{12}\n?$/);
+  assert.match(run.stdout, /^list: [0-9a-f]{12}$/m);
   const release = await holdLock(s);
   try { assert.equal(cli({ ...s, env: missing }, ["cleanup"]).status, 75); } finally { release(); }
 });
 
 test("cleanup and report re-exec once under taskpolicy -b; exit codes and output pass through; report --check is not wrapped", darwin, async () => {
   const s = futureCli(setup());
-  folder(path.join(s.ext, "builds", "item"));
+  finishedJob(s);
   const { env, log } = fakeTaskpolicy(s, 'shift\nexec "$@"');
   for (const args of [["cleanup"], ["report"]]) {
     fs.rmSync(log, { force: true });
     const run = cli({ ...s, env }, args);
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, args[0] === "cleanup" ? /list: [0-9a-f]{12}\n?$/ : /^mode: /);
+    assert.match(run.stdout, args[0] === "cleanup" ? /^list: [0-9a-f]{12}$/m : /^mode: /);
     const calls = fs.readFileSync(log, "utf8").trim().split("\n");
     assert.equal(calls.length, 1, "the child does not re-exec again");
     assert.match(calls[0], /^-b \S*node\S* \S*clean-development\.mjs /);
@@ -213,7 +221,7 @@ test("cleanup and report re-exec once under taskpolicy -b; exit codes and output
   try {
     const busy = cli({ ...s, env }, ["cleanup"]);
     assert.equal(busy.status, 75);
-    assert.equal(busy.stderr, "clean-development: busy\n");
+    assert.match(busy.stderr, BUSY);
   } finally { release(); }
   fs.rmSync(log, { force: true });
   assert.equal(cli({ ...s, env: { ...env, DEVCACHE: s.ext } }, ["report", "--check"]).status, 0);
@@ -226,10 +234,10 @@ test("cleanup and report re-exec once under taskpolicy -b; exit codes and output
   assert.doesNotMatch(run.stdout, /list:/);
 });
 
-test("finding 2: the parent relays SIGINT, SIGTERM and SIGHUP to the child, exits 128+signo and never re-runs", darwin, async () => {
+test("the parent relays SIGINT, SIGTERM and SIGHUP to the child, exits 128+signo and never re-runs", darwin, async () => {
   for (const [signal, number] of [["SIGTERM", 15], ["SIGINT", 2], ["SIGHUP", 1]]) {
     const s = futureCli(setup());
-    folder(path.join(s.ext, "builds", "item"));
+    finishedJob(s);
     const marker = path.join(s.root, "started");
     const { env } = fakeTaskpolicy(s, 'shift\nexec "$@"');
     Object.assign(env, { TEST_SLOW_MS: "8000", TEST_CHILD_ONLY: "1", TEST_MARKER: marker });
@@ -248,9 +256,9 @@ test("finding 2: the parent relays SIGINT, SIGTERM and SIGHUP to the child, exit
   }
 });
 
-test("finding 2: a child killed by a signal makes the parent exit 128+signo; nothing runs again", darwin, async () => {
+test("a child killed by a signal makes the parent exit 128+signo; nothing runs again", darwin, async () => {
   const s = futureCli(setup());
-  folder(path.join(s.ext, "builds", "item"));
+  finishedJob(s);
   const marker = path.join(s.root, "started");
   const { env } = fakeTaskpolicy(s, 'shift\nexec "$@"');
   Object.assign(env, { TEST_SLOW_MS: "8000", TEST_CHILD_ONLY: "1", TEST_MARKER: marker });
@@ -264,9 +272,9 @@ test("finding 2: a child killed by a signal makes the parent exit 128+signo; not
   assert.equal(cli(s, ["cleanup"]).status, 0, "the lock died with the child");
 });
 
-test("finding 12: a signal that reaches the parent right after it spawns taskpolicy is delivered; the operation does not complete", darwin, async () => {
+test("a signal that reaches the parent right after it spawns taskpolicy is delivered; the operation does not complete", darwin, async () => {
   const s = futureCli(setup());
-  folder(path.join(s.ext, "builds", "item"));
+  finishedJob(s);
   // Parent only: signal itself right after spawn returns, then hold the event loop for 300 ms, so the signal lands
   // before any handler registered after the spawn could exist. performance.now: Date.now is frozen by futureCli.
   const loader = mk(path.join(s.root, "race.mjs"), `import cp from "node:child_process";
@@ -287,7 +295,7 @@ if (!process.env.CLEAN_DEV_BACKGROUND) {
 
 // Project scope (findings 3, 4, 10)
 
-test("finding 3: a worktree belongs to a project only by git common dir, not by folder name", () => {
+test("a worktree belongs to a project only by git common dir, not by folder name", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha"), b = repo(s, "beta");
   const alphaTree = worktree(s, a, "alpha", "one");
@@ -310,7 +318,7 @@ test("finding 3: a worktree belongs to a project only by git common dir, not by 
   assert.deepEqual(new Set(paths(other)), new Set([misfiled, betaTree, betaJob, betaBuild]));
 });
 
-test("finding 3: jobs/<name> is skipped when two repositories share the project's folder name", () => {
+test("jobs/<name> is skipped when two repositories share the project's folder name", () => {
   const s = setup(), now = future();
   fs.appendFileSync(s.config, 'DEV_REPO_DIRS="source admin"\n');
   const app = repo(s, "app"), adminApp = repo(s, "app", "admin");
@@ -327,7 +335,7 @@ test("finding 3: jobs/<name> is skipped when two repositories share the project'
   assert.deepEqual(paths(cleanup(s.env, { project: solo, now })), [soloJob]);
 });
 
-test("finding 4: in a scoped run every project's claims protect; only the selected project's claims are listed", () => {
+test("in a scoped run every project's claims protect; only the selected project's claims are listed", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha"), b = repo(s, "beta"), c = repo(s, "gamma");
   const shared = folder(path.join(s.ext, "builds", "shared"));
@@ -344,7 +352,7 @@ test("finding 4: in a scoped run every project's claims protect; only the select
   assert.deepEqual(paths(cleanup(s.env, { project: a, now })), [own]);
 });
 
-test("finding 4: a claim made after the preview stops the apply (rescan), and nothing moves", () => {
+test("a claim made after the preview stops the apply (rescan), and nothing moves", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
@@ -370,7 +378,7 @@ function symlinkedApp(s) {
   return { real, linked: path.join(s.home, "dev", "source", "app"), adminApp };
 }
 
-test("finding 3: a symlinked checkout in a repository folder makes jobs/<name> ambiguous", () => {
+test("a symlinked checkout in a repository folder makes jobs/<name> ambiguous", () => {
   const s = setup(), now = future();
   const { real, adminApp } = symlinkedApp(s);
   const job = folder(path.join(s.work, "jobs", "app", "done")); mk(path.join(job, ".done"));
@@ -381,7 +389,7 @@ test("finding 3: a symlinked checkout in a repository folder makes jobs/<name> a
   }
 });
 
-test("finding 3: the same checkout reached through two links is one repository, not an ambiguity", () => {
+test("the same checkout reached through two links is one repository, not an ambiguity", () => {
   const s = setup(), now = future();
   fs.appendFileSync(s.config, 'DEV_REPO_DIRS="source admin"\n');
   const real = repo(s, "app", "elsewhere-src");
@@ -390,7 +398,7 @@ test("finding 3: the same checkout reached through two links is one repository, 
   assert.deepEqual(paths(cleanup(s.env, { project: real, now })), [job]);
 });
 
-test("finding 4: a symlinked checkout's claims protect in a scoped run, even with enabled:false", () => {
+test("a symlinked checkout's claims protect in a scoped run, even with enabled:false", () => {
   const s = setup(), now = future();
   const { real, adminApp } = symlinkedApp(s);
   const shared = folder(path.join(s.ext, "builds", "shared"));
@@ -404,7 +412,7 @@ test("finding 4: a symlinked checkout's claims protect in a scoped run, even wit
   assert.ok(fs.existsSync(shared), "the shared build was moved");
 });
 
-test("finding 10: a FIFO at another worktree's .git is never read, with a zero or a normal budget", async () => {
+test("a FIFO at another worktree's .git is never read, with a zero or a normal budget", async () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha"), b = repo(s, "beta");
   const alphaTree = worktree(s, a, "alpha", "one");
@@ -444,7 +452,7 @@ test("--project runs git only in its own worktrees", () => {
 
 // Apply rescans (findings 4, 5, 6, 7, 11)
 
-test("finding 5: a worktree whose HEAD advanced after the preview is not moved", () => {
+test("a worktree whose HEAD advanced after the preview is not moved", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha");
   const tree = worktree(s, a, "alpha", "one");
@@ -457,7 +465,7 @@ test("finding 5: a worktree whose HEAD advanced after the preview is not moved",
   assert.match(git(s, a, "worktree", "list"), /alpha-one/);
 });
 
-test("finding 6: a name ignored after the preview, or a policy made invalid, stops the apply", () => {
+test("a name ignored after the preview, or a policy made invalid, stops the apply", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
@@ -476,15 +484,15 @@ test("finding 6: a name ignored after the preview, or a policy made invalid, sto
   assert.equal(applyCleanup(s.env, { id: list.id, project: a, now }).status, 0);
 });
 
-test("finding 7: there are no saved lists: a preview writes none and a crafted one is not honoured", () => {
+test("there are no saved lists: a preview writes none and a crafted one is not honoured", () => {
   const s = setup(), now = future();
-  folder(path.join(s.ext, "builds", "item"));
-  // Too new to be a candidate, but inside a cache root.
+  finishedJob(s);
+  // Inside a cache root, but no project declares it, so it is no candidate.
   const fresh = folder(path.join(s.ext, "builds", "fresh"));
   cleanup(s.env, { now });
   assert.deepEqual(fs.readdirSync(stateDir(s.env)).filter((n) => n !== "scan.lock"), [], "the preview writes nothing to the state folder");
   const { bytes, count, newest } = walk(fresh);
-  const items = [{ path: fresh, kind: "d", reason: "crafted", bytes, count, newest }];
+  const items = [{ path: fresh, kind: "c", reason: "crafted", bytes, count, newest }];
   const id = listId(items);
   mk(path.join(stateDir(s.env), "cleanup-lists", `${id}.json`), JSON.stringify({ version: 1, id, created: now, items }));
   const result = applyCleanup(s.env, { id, now });
@@ -492,7 +500,7 @@ test("finding 7: there are no saved lists: a preview writes none and a crafted o
   assert.ok(fs.existsSync(fresh));
 });
 
-test("finding 11: a list id from a 1.1.1 preview still applies after upgrade (same id, rescan)", () => {
+test("a list id from a 1.1.1 preview still applies after upgrade (same id, rescan)", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
@@ -503,13 +511,13 @@ test("finding 11: a list id from a 1.1.1 preview still applies after upgrade (sa
   assert.equal(preview.id, id);
   const result = applyCleanup(s.env, { id, project: a, now });
   assert.equal(result.status, 0, JSON.stringify(result));
-  assert.equal(fs.existsSync(item), false);
+  assert.deepEqual(fs.readdirSync(item), [], "an empty folder keeps the project's link working");
   const contract = fs.readFileSync(path.join(runtime, "..", "CONTRACT.md"), "utf8");
-  assert.match(contract, /\| 3 \| Cleanup apply refused a missing list ID, an incomplete rescan, or a rescan whose ID differs; no moves\. \|/);
+  assert.match(contract, /^\| 3 \| Cleanup apply refused .*rescan.*no moves/m);
   assert.doesNotMatch(contract, /cleanup-lists|saved list/);
 });
 
-test("finding 11: a scoped 1.1.1 preview is refused after the upgrade, and the docs say to re-run it", () => {
+test("a scoped 1.1.1 preview is refused after the upgrade, and the docs say to re-run it", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha");
   const own = folder(path.join(s.ext, "builds", "alpha-only"));
@@ -527,9 +535,9 @@ test("finding 11: a scoped 1.1.1 preview is refused after the upgrade, and the d
 });
 
 test("an incomplete rescan refuses the apply", () => {
-  const s = setup(), now = future();
-  const item = folder(path.join(s.ext, "builds", "item"));
+  const s = setup(), now = future(), item = finishedJob(s);
   const list = cleanup(s.env, { now });
+  assert.deepEqual(paths(list), [item]);
   const result = applyCleanup({ ...s.env, CLEAN_DEV_CLEANUP_BUDGET_S: "0" }, { id: list.id, now });
   assert.equal(result.status, 3);
   assert.match(result.error, /incomplete/);
@@ -538,19 +546,29 @@ test("an incomplete rescan refuses the apply", () => {
 
 // Budgets (findings 8, 9)
 
-test("finding 8: a run that passes its deadline inside the last candidate is incomplete, with no id", () => {
+test("a run that passes its deadline inside the last candidate is incomplete, with no id", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
   const a = repo(s, "alpha");
   declare(a, { buildDirs: [item] });
-  // Two entries, so the walk itself never reads the clock: only a final check can catch the overrun.
-  const result = patchReaddir((p) => { if (p === item) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); },
-    () => cleanup(s.env, { project: a, now, budgetMs: 150 }));
+  // Few entries, so the walk itself never reads the clock: only a final check can catch the overrun.
+  const realNow = performance.now.bind(performance);
+  let offset = 0, result;
+  performance.now = () => realNow() + offset;
+  try { result = patchReaddir((p) => { if (p === item) offset = 10000; }, () => cleanup(s.env, { project: a, now, budgetMs: 5000 })); }
+  finally { performance.now = realNow; }
   assert.equal(result.incomplete, true);
   assert.equal(result.id, null);
+  assert.deepEqual(result.items, []);
+  // What was measured is shown, but nothing in the text can approve it.
+  assert.deepEqual(result.measured.map((row) => row.path), [item]);
+  const text = cleanupText(result, { project: a });
+  assert.ok(text.includes(`\nmeasured: ${item} (`));
+  assert.match(text, /\nincomplete: time budget reached\n.*--project.*CLEAN_DEV_CLEANUP_BUDGET_S/);
+  assert.doesNotMatch(text, /^(?:list: |\d+\. )|--apply/m);
 });
 
-test("finding 9: a candidate containing a path skipped for an error or budget in the same run is never listed", () => {
+test("a candidate containing a path skipped for an error or budget in the same run is never listed", () => {
   const s = setup(), now = future();
   const a = repo(s, "alpha");
   const parent = folder(path.join(s.ext, "builds", "parent"));
@@ -577,22 +595,24 @@ test("a candidate over the entry budget is skipped, not selected; the list stays
   const env = { ...s.env, CLEAN_DEV_CLEANUP_MAX_ENTRIES: "10" };
   const result = cleanup(env, { project: a, now });
   assert.deepEqual(paths(result), [small]);
-  assert.ok(result.skipped.includes(`skipped: ${big} (too large to fingerprint within budget)`), result.skipped.join("\n"));
-  assert.match(cleanupText(result), /^scope: discovered projects\n1\. .*\nskipped: .*too large to fingerprint within budget\)\nlist: [0-9a-f]{12}\n?$/s);
-  assert.throws(() => walk(big, undefined, undefined, { maxEntries: 10 }), BudgetError);
-  assert.equal(walk(small, undefined, undefined, { maxEntries: 10 }).count, 3);
+  const skipped = `skipped: ${big} (more than 10 entries; CLEAN_DEV_CLEANUP_MAX_ENTRIES raises this limit)`;
+  assert.ok(result.skipped.includes(skipped), result.skipped.join("\n"));
+  const lines = cleanupText(result).split("\n");
+  assert.ok(lines.indexOf(`1. ${small}`) < lines.indexOf(skipped) && lines.indexOf(skipped) < lines.indexOf(`list: ${result.id}`), lines.join("\n"));
+  assert.throws(() => walk(big, { maxEntries: 10 }), BudgetError);
+  assert.equal(walk(small, { maxEntries: 10 }).count, 3);
 });
 
 test("a walk past its deadline throws", () => {
   const s = setup();
   const big = path.join(s.ext, "builds", "many");
   for (let i = 0; i < 600; i++) mk(path.join(big, `f${i}`));
-  assert.throws(() => walk(big, undefined, undefined, { deadline: performance.now() - 1 }), (e) => e instanceof BudgetError && e.reason === "time");
+  assert.throws(() => walk(big, { deadline: performance.now() - 1 }), (e) => e instanceof BudgetError && e.reason === "time");
 });
 
 test("the run deadline gives `incomplete` and no list id", () => {
   const s = futureCli(setup());
-  folder(path.join(s.ext, "builds", "item"));
+  finishedJob(s);
   s.env.CLEAN_DEV_CLEANUP_BUDGET_S = "0";
   const run = cli(s, ["cleanup"]);
   assert.equal(run.status, 0, run.stderr);
@@ -602,14 +622,16 @@ test("the run deadline gives `incomplete` and no list id", () => {
   assert.equal(json.incomplete, true);
   assert.equal(json.id, null);
   delete s.env.CLEAN_DEV_CLEANUP_BUDGET_S;
-  assert.match(cli(s, ["cleanup"]).stdout, /list: [0-9a-f]{12}\n?$/);
+  assert.match(cli(s, ["cleanup"]).stdout, /^list: [0-9a-f]{12}$/m);
   s.env.CLEAN_DEV_CLEANUP_BUDGET_S = "not-a-number";
-  assert.match(cli(s, ["cleanup"]).stdout, /list: [0-9a-f]{12}\n?$/);
+  assert.match(cli(s, ["cleanup"]).stdout, /^list: [0-9a-f]{12}$/m);
 });
 
-test("finding 8: the deadline is checked after sorting, filtering and hashing, just before the id is returned", () => {
-  const s = setup(), now = future();
-  for (let i = 0; i < 3; i++) folder(path.join(s.ext, "builds", `item${i}`));
+test("the deadline is checked after sorting, filtering and hashing, just before the id is returned", () => {
+  const s = setup(), now = future(), project = repo(s, "alpha");
+  const targets = [0, 1, 2].map((i) => folder(path.join(s.ext, "builds", `item${i}`)));
+  declare(project, { buildDirs: [...targets] });
+  assert.deepEqual(paths(cleanup(s.env, { project, now })), targets);
   // Injected clock: real time until the id is hashed, then ten seconds later.
   const realNow = performance.now.bind(performance), realHash = nodeCrypto.createHash;
   let offset = 0;
@@ -617,7 +639,7 @@ test("finding 8: the deadline is checked after sorting, filtering and hashing, j
   nodeCrypto.createHash = (...args) => { offset = 10000; return realHash(...args); };
   syncBuiltinESMExports();
   try {
-    const result = cleanup(s.env, { now, budgetMs: 5000 });
+    const result = cleanup(s.env, { project, now, budgetMs: 5000 });
     assert.equal(result.incomplete, true);
     assert.equal(result.id, null);
     assert.deepEqual(result.items, []);

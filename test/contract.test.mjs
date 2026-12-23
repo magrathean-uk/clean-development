@@ -85,10 +85,10 @@ fs.renameSync = (from, to) => {
   return rename(from, to);
 };\n`);
   s.env.NODE_OPTIONS = `--import=${pathToFileURL(clock).href}`;
-  // Unmounted fixture without DEV_EXTERNAL: the policy's work root is M.
-  s.candidate = path.join(s.home, "dev/machine", "jobs/contract/done");
+  s.candidate = path.join(s.home, "dev/work", "jobs/contract/done");
   mk(path.join(s.candidate, ".done"));
   mk(path.join(s.candidate, "file"), "12345");
+  fs.mkdirSync(path.join(s.home, "dev/source/contract"), { recursive: true }); // jobs need a known repository
   return s;
 }
 function installer(s, args) {
@@ -97,7 +97,7 @@ function installer(s, args) {
 
 // Inventory actual inputs rather than freezing a second list of user settings in the test.
 function packageSources() {
-  const files = ["machine/env.zsh", "install.sh", "installer.mjs", "install-lock.mjs"];
+  const files = ["machine/env.zsh", "machine/colima", "install.sh", "installer.mjs", "install-lock.mjs"];
   function visit(dir) {
     for (const entry of fs.readdirSync(path.join(plugin, dir), { withFileTypes: true })) {
       const name = path.posix.join(dir, entry.name);
@@ -114,7 +114,7 @@ function shellReads(text) {
   return tokens(uncomment(text, true), /\$(?:\{#?([A-Za-z_][A-Za-z_0-9]*)|([A-Za-z_][A-Za-z_0-9]*))/g);
 }
 function jsReads(text) {
-  const code = uncomment(text);
+  const code = uncomment(text).replaceAll("env.zsh", ""); // the file, not a variable called zsh
   const names = tokens(code, /(?<![\w.$/"'])(?:process\.)?env\s*(?:\.\s*([A-Za-z_][A-Za-z_0-9]*)|\[\s*["']([A-Za-z_][A-Za-z_0-9]*)["']\s*\])/g);
   for (const [, fields] of code.matchAll(/\{([^{}]+)\}\s*=\s*(?:process\.)?env\b/g)) {
     for (const field of fields.split(",")) {
@@ -199,9 +199,9 @@ function checkInputContract(text, files) {
   const cacheList = files["runtime/lib/report.mjs"].match(/const CACHE_VARIABLES = \[([\s\S]*?)\]/);
   assert.ok(cacheList, "runtime cache variable inventory");
   for (const name of tokens(cacheList[1], /"([A-Za-z_][A-Za-z_0-9]*)"/g)) reads.add(name);
-  // These are shell locals, a shell-provided version marker, and fault-injection controls, not user settings.
-  const nonUser = new Set(["n", "node", "path_node", "src", "rt", "ZSH_VERSION", "DEV_STORAGE_VOLUME_TEST",
-    "CLEAN_DEV_PROBE_RETRY_MS", "CLEAN_DEV_TEST_BIN_DIR", "CLEAN_DEV_TEST_BOOT", "CLEAN_DEV_TEST_LOCK_REFUSE",
+  // These are shell locals, values that the shell itself provides, and fault-injection controls, not user settings.
+  const nonUser = new Set(["n", "node", "path_node", "major", "minor", "src", "rt", "c", "d", "self", "real", "candidates",
+    "ZSH_VERSION", "EUID", "DEV_STORAGE_VOLUME_TEST", "CLEAN_DEV_COLIMA", "CLEAN_DEV_PROBE_RETRY_MS", "CLEAN_DEV_HOOK_WAIT_MS",
     "CLEAN_DEV_TEST_STATFS_TYPE", "CLEAN_DEV_TEST_STOP_AT"]);
   const variables = new Set(table(text, "User variables", 2).map(([name]) => name));
   const exports = new Set(table(text, "Routing exports", 2).map(([name]) => name));
@@ -210,11 +210,9 @@ function checkInputContract(text, files) {
     assert.ok(variables.has(name) || exports.has(name), `contract user variables: undocumented ${name}`);
   }
   for (const name of variables) assert.ok(reads.has(name), `contract user variables: unread ${name}`);
-  assert.match(section(text, "Compatibility"), /Version 2 retains the 1\.x command and installer entry points\. Its preview only grants move authority to the eligible rows described above\./,
-    "contract compatibility rule");
 }
 
-test("contract user variables, storage settings and compatibility follow source reads", () => {
+test("contract user variables and storage settings follow source reads", () => {
   checkInputContract(source(), packageSources());
 });
 
@@ -254,7 +252,6 @@ test("contract input inventory rejects missing and unread entries", () => {
   reject("unread storage key", () => checkInputContract(text.replace("| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models |", "| MISSING_ROOT | none | Unused. |\n| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models |"), files), /unread MISSING_ROOT/);
   reject("extra ignored key", () => checkInputContract(text.replace("### Ignored\n", "### Ignored\n`MISSING_STORAGE` "), files), /contract ignored storage keys/);
   reject("storage default", () => checkInputContract(text.replace("| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/models |", "| MODELS_ROOT | /Volumes/${EXTERNAL_VOLUME}/modelz |"), files), /contract storage default: MODELS_ROOT/);
-  reject("compatibility", () => checkInputContract(text.replace("Version 2 retains the 1.x", "Version 2 removes the 1.x"), files), /contract compatibility rule/);
 });
 
 // Parser boundary tests also make accidental table/fence omissions fail clearly.
@@ -289,69 +286,110 @@ test("contract CLI usage and option inventory", () => {
   assert.equal(cli(s, ["init", "--", "-directory"]).status, 0);
 });
 
-test("contract exit codes from success, failure and retry fixture runs", () => {
-  const s = fixture(), codes = new Set();
-  const expect = (run, code, message) => {
+test("contract exit codes and their causes from success, failure and retry fixture runs", () => {
+  const s = fixture(), codes = new Set(), causes = entries("Exit codes");
+  // cause: the words in the table that promise this result, so that a code cannot be documented with another meaning.
+  const expect = (run, code, cause, message) => {
     assert.equal(run.status, code, run.stdout + run.stderr);
     if (message) assert.match(run.stderr + run.stdout, message);
+    assert.ok(causes[code]?.includes(cause), `contract exit codes: ${code} does not say "${cause}"`);
     codes.add(String(run.status));
   };
-  expect(cli(s, ["version"]), 0);
+  expect(cli(s, ["version"]), 0, "Successful operation");
+  expect(cli(s, ["help"]), 0, "help");
   s.env = routed(s);
-  expect(cli(s, ["report", "--check"]), 0);
+  expect(cli(s, ["report", "--check"]), 0, "Successful operation");
   const normal = s.env.npm_config_cache;
   s.env.npm_config_cache = path.join(s.home, "escaped");
-  expect(cli(s, ["report", "--check"]), 1, /outside root/);
+  expect(cli(s, ["report", "--check"]), 1, "report check with a routing", /outside root/);
+  expect(cli(s, ["report"]), 0, "full report");
   s.env.npm_config_cache = normal;
-  expect(cli(s, ["report", "--check"]), 0);
+  expect(cli(s, ["report", "--check"]), 0, "Successful operation");
   const policy = fs.readFileSync(s.config);
   fs.writeFileSync(s.config, "UNKNOWN_KEY=1\n");
-  expect(cli(s, ["report", "--check"]), 1, /unknown policy key/);
-  expect(cli(s, ["cleanup"]), 2, /invalid storage policy/);
+  expect(cli(s, ["report", "--check"]), 1, "policy problem", /unknown policy key/);
+  for (const args of [["cleanup"], ["cleanup", "--apply", "wrong"], ["layout", "--check"], ["layout", "--write-readmes"]])
+    expect(cli(s, args), 2, "invalid policy or layout for cleanup and layout", /invalid storage policy/);
+  fs.writeFileSync(s.config, `${policy}DEV_LAYOUT="source unknown Code"\n`);
+  expect(cli(s, ["report", "--check"]), 1, "policy problem", /layout class of source/);
+  expect(cli(s, ["cleanup"]), 2, "invalid policy or layout for cleanup and layout", /invalid layout/);
+  fs.writeFileSync(s.config, `${policy}DEV_LAYOUT="source keep Code"\n`);
+  expect(cli(s, ["layout", "--check"]), 1, "layout check", /unknown-entry|not in the layout/);
+  const readme = mk(path.join(s.home, "dev/README.md"), "written by hand\n");
+  expect(cli(s, ["layout", "--write-readmes"]), 1, "README or dev root was left alone", /content of its own/);
+  assert.equal(fs.readFileSync(readme, "utf8"), "written by hand\n");
+  fs.unlinkSync(s.config);
+  expect(cli(s, ["cleanup", "--apply", "wrong"]), 3, "a missing or empty storage.conf", /is missing or has no settings/);
   fs.writeFileSync(s.config, policy);
-  expect(cli(s, ["init", "--write"]), 0);
-  const before = fs.readFileSync(path.join(s.root, ".clean-development.json"));
-  expect(cli(s, ["init", "--write"]), 1, /exists; retaining/);
-  assert.deepEqual(fs.readFileSync(path.join(s.root, ".clean-development.json")), before);
-  for (const args of [["unknown"], ["version", "--unknown"], ["cleanup", "--project"], ["cleanup", "--skip", "1"]]) expect(cli(s, args), 2);
-  expect(cli(s, ["cleanup", "--apply"]), 3, /needs a list id/);
-  expect(cli(s, ["cleanup", "--apply", "wrong"]), 3, /list changed or id does not match/);
-  // 1.1.2: a second heavy run finds the machine-wide lock held (here: a lockf that reports it held), or no lockf.
+  expect(cli(s, ["lanes", "--check"]), 1, "lanes check", /no \.clean-development\.json/);
+  expect(cli(s, ["init", "--write"]), 0, "Successful operation");
+  const file = path.join(s.root, ".clean-development.json"), before = fs.readFileSync(file);
+  expect(cli(s, ["init", "--write"]), 1, "init kept an existing file", /exists; retaining/);
+  assert.deepEqual(fs.readFileSync(file), before);
+  fs.writeFileSync(file, "{bad");
+  for (const args of [["init"], ["init", "--write"]]) expect(cli(s, args), 1, "the file is not valid", /is not valid/);
+  for (const [args, cause] of [[["unknown"], "Unknown command"], [["version", "--unknown"], "invalid arguments"], [["cleanup", "--project"], "invalid arguments"],
+    [["cleanup", "--skip", "1"], "invalid arguments"], [["init", path.join(s.root, "absent")], "a folder for init or lanes that does not exist"],
+    [["lanes", "--project", path.join(s.root, "absent")], "a folder for init or lanes that does not exist"]]) expect(cli(s, args), 2, cause);
+  expect(cli(s, ["cleanup", "--apply"]), 3, "a missing list ID", /needs a list id/);
+  expect(cli(s, ["cleanup", "--apply", "wrong"]), 3, "a rescan with another ID", /list changed or id does not match/);
+  const hurried = { ...s, env: { ...s.env, CLEAN_DEV_CLEANUP_BUDGET_S: "0" } };
+  expect(cli(hurried, ["cleanup"]), 0, "an incomplete preview", /incomplete: time budget reached/);
+  expect(cli(hurried, ["cleanup", "--apply", "wrong"]), 3, "an incomplete rescan", /rescan incomplete/);
+  // A lock that another run holds passes by itself; one that cannot be taken does not, so it has another code.
   const heldLockf = mk(path.join(s.root, "held-lockf"), "#!/bin/sh\nexit 75\n");
   fs.chmodSync(heldLockf, 0o755);
-  expect(cli({ ...s, env: { ...s.env, CLEAN_DEV_LOCKF: heldLockf } }, ["cleanup"]), 75, /^clean-development: busy$/m);
-  expect(cli({ ...s, env: { ...s.env, CLEAN_DEV_LOCKF: path.join(s.root, "absent") } }, ["report"]), 75, /refusing to run unlocked/);
+  for (const command of ["cleanup", "report"]) {
+    expect(cli({ ...s, env: { ...s.env, CLEAN_DEV_LOCKF: heldLockf } }, [command]), 75, "another cleanup or full report holds the scan lock",
+      /^clean-development: busy: another run holds .*scan\.lock$/m);
+    expect(cli({ ...s, env: { ...s.env, CLEAN_DEV_LOCKF: path.join(s.root, "absent") } }, [command]), 2, "a scan lock that cannot be taken", /refusing to run unlocked/);
+  }
   const moving = cleanupFixture(), list = json(cli(moving, ["cleanup", "--json"]));
   moving.env.CONTRACT_FAIL_MOVE = moving.candidate;
-  expect(cli(moving, ["cleanup", "--apply", list.id, "--json"]), 1, /EXDEV/);
+  expect(cli(moving, ["cleanup", "--apply", list.id, "--json"]), 1, "Cleanup apply had an item or manifest failure", /EXDEV/);
   delete moving.env.CONTRACT_FAIL_MOVE;
-  expect(cli(moving, ["cleanup", "--apply", list.id, "--json"]), 0);
-  expect(installer(s, ["--rollback"]), 2, /needs a transaction ID/);
-  expect(installer(s, ["--rollback", "missing"]), 1, /no committed transaction/);
-  expect(installer(s, ["--recover", "missing"]), 1, /no unfinished transaction/);
+  expect(cli(moving, ["cleanup", "--apply", list.id, "--json"]), 0, "Successful operation");
+  expect(hook(s, "stop", "claude"), 0, "Every hook event");
+  expect(installer(s, ["--rollback"]), 2, "Installer: option errors only", /needs a transaction ID/);
+  expect(installer(s, ["--harness", "other"]), 2, "Installer: option errors only", /--harness needs claude or codex/);
+  expect(installer(s, ["--rollback", "missing"]), 1, "Installer: any refusal", /no committed transaction/);
+  expect(installer(s, ["--recover", "missing"]), 1, "Installer: any refusal", /no unfinished transaction/);
   // Relocate only system Node candidates in fixture copies; never hide or change host tools.
   const quote = (v) => "'" + v.replaceAll("'", "'\\''") + "'";
   for (const name of ["clean-development", "cd-hook"]) {
     const launcher = fs.readFileSync(path.join(plugin, "runtime/bin", name), "utf8")
       .replaceAll("/opt/homebrew/bin/node", quote(path.join(s.root, "missing-homebrew-node")))
       .replaceAll("/usr/local/bin/node", quote(path.join(s.root, "missing-local-node")));
-    const file = mk(path.join(s.root, "launchers", name), launcher);
-    const run = spawnSync("/bin/sh", [file, ...(name === "cd-hook" ? ["session-start", "claude"] : ["version"])], {
+    mk(path.join(s.root, "launchers", name), launcher);
+  }
+  for (const [name, args, code, cause] of [["clean-development", ["version"], 127, "found no supported Node.js"], ["cd-hook", ["session-start", "claude"], 0, "Every hook event"]]) {
+    const run = spawnSync("/bin/sh", [path.join(s.root, "launchers", name), ...args], {
       cwd: s.root, env: { HOME: s.home, PATH: path.join(s.root, "no-node-on-path") }, encoding: "utf8", timeout: 15000
     });
-    expect(run, name === "cd-hook" ? 0 : 127, /Node.js 20.12 or later not found/);
+    expect(run, code, cause, /Node.js 20.12 or later not found/);
   }
+  // The suite may run as root in a container; install.sh refuses that first, so the fixture answers for another user.
+  const id = mk(path.join(s.root, "stand-in/id"), "#!/bin/sh\necho 501\n");
+  fs.chmodSync(id, 0o755);
   expect(spawnSync("/bin/sh", [path.join(plugin, "install.sh"), "--help"], {
-    cwd: s.root, env: { ...s.env, CLEAN_DEV_NODE: path.join(s.root, "missing-node") }, encoding: "utf8", timeout: 15000
-  }), 1, /CLEAN_DEV_NODE is not executable/);
-  equalSet(codes, table(source(), "Exit codes", 2).map(([code]) => code), "contract exit codes");
+    cwd: s.root, env: { ...s.env, PATH: `${path.dirname(id)}:/usr/bin:/bin`, CLEAN_DEV_NODE: path.join(s.root, "missing-node") }, encoding: "utf8", timeout: 15000
+  }), 1, "no supported Node.js", /CLEAN_DEV_NODE is not executable/);
+  equalSet(codes, Object.keys(causes), "contract exit codes");
 });
 
 test("contract report JSON includes all populated and unavailable branches", () => {
-  const samples = { report: [], drive: [], measurement: [], routing: [], home: [] };
+  const samples = { report: [], drive: [], measurement: [], sessions: [], routing: [], home: [] };
   for (const mounted of [true, false]) {
     const s = fixture(mounted);
+    if (!mounted) {
+      // A known cache folder that holds a storage root, and one that is a link.
+      fs.appendFileSync(s.config, "INTERNAL_ROOT=$HOME/.cache/clean-development\n");
+      mk(path.join(s.root, "elsewhere/package"));
+      fs.mkdirSync(path.join(s.home, "Library/Caches"), { recursive: true });
+      fs.symlinkSync(path.join(s.root, "elsewhere"), path.join(s.home, "Library/Caches/pip"));
+    }
     s.env = routed(s);
+    fs.mkdirSync(path.join(s.env.DEVCACHE, "scratch/c-0123456789ab"), { recursive: true });
     mk(path.join(s.home, ".npm/cache"));
     mk(path.join(s.home, "dev/machine/state/clean-development/homes.txt"),
       `home ${s.home}/current claude ${VERSION} 123456abcdef 234567abcdef running-older\n`+
@@ -359,8 +397,9 @@ test("contract report JSON includes all populated and unavailable branches", () 
     s.env.npm_config_cache = path.join(s.home, "escaped");
     // In internal mode the absent external root supplies the error measurement shape.
     const before = snapshot(s.root);
-    for (const args of [["report", "--json"], ["report", "--json", "--check"]]) {
-      const result = json(cli(s, args), args.includes("--check") ? 1 : 0);
+    for (const [args, env] of [[["report", "--json"], {}], [["report", "--json"], { CLEAN_DEV_REPORT_BUDGET_S: "0" }], [["report", "--json", "--check"], {}]]) {
+      const result = json(cli({ ...s, env: { ...s.env, ...env } }, args), args.includes("--check") ? 1 : 0);
+      if (args.includes("--check")) assert.equal(result.sessions, null); else samples.sessions.push(result.sessions);
       samples.report.push(result); samples.drive.push(...result.drives);
       samples.measurement.push(...result.roots, ...result.caches); samples.routing.push(...result.routing);
       samples.home.push(...result.homes);
@@ -396,13 +435,40 @@ test("contract cleanup JSON includes preview, move, failure and refusal branches
   mk(path.join(s.home, "dev/source/broken/.clean-development.json"), "{bad");
   result = json(cli(s, ["cleanup", "--json"]));
   assert.ok(result.skipped.length); samples.preview.push(result);
-  // An incomplete preview (1.1.2) has no id.
+  // An incomplete preview has no id.
   const incomplete = json(cli({ ...s, env: { ...s.env, CLEAN_DEV_CLEANUP_BUDGET_S: "0" } }, ["cleanup", "--json"]));
   assert.equal(incomplete.id, null); samples.preview.push(incomplete);
   checkShapes(samples);
 });
 
-test("contract routing export inventory and values in fixture shells", () => {
+test("contract lanes JSON includes runners, fallbacks and a missing command", () => {
+  const s = fixture();
+  mk(path.join(s.root, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: {
+    test: { host: "linux", cmd: "make test" }, build: { host: "windows", cmd: "make" }, ui: { host: "mac", cmd: "make ui", reason: "needs a screen" } } }));
+  mk(path.join(s.home, ".config/clean-development/runners.json"), JSON.stringify({ linux: ["one {project} -- {cmd}", "two"], windows: ["no $HOME"] }));
+  const result = json(cli(s, ["lanes", "--json"]));
+  assert.deepEqual(result.lanes.map((lane) => [lane.runner, lane.command === null, lane.fallbacks.length]), [[true, false, 1], [false, true, 0], [false, false, 0]]);
+  const ok = json(cli(s, ["lanes", "--check", "--json"]));
+  fs.unlinkSync(path.join(s.root, ".clean-development.json"));
+  const none = json(cli(s, ["lanes", "--check", "--json"]), 1);
+  checkShapes({ lanes: [result, json(cli(s, ["lanes", "--json"]))], lane: result.lanes, "lanes-check": [ok, none] });
+});
+
+test("contract installer preview JSON includes an unfinished transaction and an unreadable receipt", () => {
+  const s = fixture(), first = installPackage(plugin, s.env, { dryRun: true });
+  assert.equal(first.pending, null);
+  const receipt = mk(path.join(s.home, "dev/machine/state/clean-development/installations/2026-01-01T00-00-00-000Z-a/receipt.json"),
+    JSON.stringify({ id: "2026-01-01T00-00-00-000Z-a", status: "activating", files: [] }));
+  const unfinished = installPackage(plugin, s.env, { dryRun: true });
+  assert.equal(unfinished.pending.receipt, receipt);
+  assert.match(unfinished.pending.recover, /--recover 2026-01-01T00-00-00-000Z-a$/);
+  fs.writeFileSync(receipt, "{bad");
+  const unreadable = installPackage(plugin, s.env, { dryRun: true });
+  assert.equal(unreadable.pending.recover, null);
+  checkShapes({ "install-preview": [first, unfinished, unreadable], pending: [unfinished.pending, unreadable.pending] });
+});
+
+test("contract routing export inventory and values in fixture shells", { skip: process.getuid?.() === 0 && "env.zsh creates nothing in a root shell" }, () => {
   const spec = entries("Routing exports"), observed = new Set();
   for (const mounted of [true, false]) for (const agent of [true, false]) {
     const s = fixture(mounted), ids = agent ? { CODEX_THREAD_ID: "019a2b3c-4d5e-7f60-8a9b-c0d1e2f3a4b5" } : {};
@@ -419,8 +485,8 @@ test("contract routing export inventory and values in fixture shells", () => {
         case "CLEAN_DEV_VERSION": expected = VERSION; break;
         case "CLEAN_DEV_MODE": expected = mounted ? "external" : "internal"; break;
         case "CLEAN_DEV_STAMP": expected = `${mounted ? "external" : "internal"}|${R}|${agent ? key : ""}`; break;
-        case "CLEAN_DEV_WORK": expected = mounted ? path.join(s.vol, "dev") : M; break;
-        case "DEV_EXTERNAL": expected = path.join(s.vol, "dev"); break;
+        case "CLEAN_DEV_WORK": expected = mounted ? path.join(s.vol, "dev") : path.join(s.home, "dev/work"); break;
+        case "DEV_EXTERNAL": case "DEVDRIVE": expected = path.join(s.vol, "dev"); break;
         case "CLEAN_DEV_LAYOUT_VARS": expected = ""; break;
         case "CLEAN_DEV_SCRATCH": expected = path.join(R, "scratch", key); break;
         case "TMPDIR": expected = agent ? path.join(R, "scratch", key, "tmp") : s.env.TMPDIR.startsWith("/Volumes/")
@@ -487,10 +553,10 @@ test("contract hook command, envelope and context branches", () => {
     assert.match(data.hookSpecificOutput.additionalContext, new RegExp(`^clean-development: mode=internal; root=${s.int.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; free=(?:[0-9.]+ GiB|Unavailable)$`));
     assert.deepEqual(snapshot(s.root), before);
     fs.appendFileSync(s.config, "\nINTERNAL_MIN_FREE_GB=999999999\n");
-    // 1.1.2: low space no longer adds a cleanup offer (every chat acted on it at once).
+    // Low space adds no cleanup offer: every chat would act on it at once.
     assert.doesNotMatch(json(hook(s, "session-start", harness)).hookSpecificOutput.additionalContext, /cleanup available/);
     fs.writeFileSync(s.config, "INVALID_KEY=1\n");
-    assert.match(json(hook(s, "session-start", harness)).hookSpecificOutput.additionalContext, /; storage.conf problems: using internal defaults$/);
+    assert.match(json(hook(s, "session-start", harness)).hookSpecificOutput.additionalContext, /; storage\.conf is invalid, external storage disabled: run clean-development report --check$/);
     assert.equal(json(hook({ ...s, env: { ...s.env, HOME: "/" } }, "session-start", harness)).hookSpecificOutput.additionalContext, "clean-development: storage context unavailable");
   }
 });
@@ -514,6 +580,7 @@ test("contract install layout, records, locks and rollback paths", { skip: proce
   for (const relative of sidecars.filter((p) => !p.endsWith("/colima"))) fs.chmodSync(mk(path.join(parent, relative), "# fixture\n"), 0o600);
   fs.chmodSync(mk(path.join(parent, ".clean-development-private-sidecars.json"), JSON.stringify({ schemaVersion: 1, sidecars })), 0o600);
   fs.unlinkSync(s.config); // Exercise the source-policy installation path too, in internal mode only.
+  for (const harness of ["claude", "codex"]) fs.mkdirSync(path.dirname(at(harness)), { recursive: true }); // a hook goes only where the harness has its folder
   mk(at("cli"), "previous launcher\n");
   let staged, held;
   const installed = installPackage(src, s.env, { config: true, onPhase: (phase) => {
@@ -538,7 +605,7 @@ test("contract install layout, records, locks and rollback paths", { skip: proce
   assert.ok(fs.existsSync(at("backup", { T, I: "0" })));
   assert.ok(fs.lstatSync(path.dirname(path.dirname(at("hook")))).isDirectory());
   assert.ok(fs.readFileSync(at("hook"), "utf8").includes(`rt='${at("release")}'`));
-  for (const sub of ["deps", "builds", "scratch", "trash"]) assert.ok(fs.statSync(path.join(s.int, sub)).isDirectory());
+  for (const sub of ["deps", "builds", "scratch"]) assert.ok(fs.statSync(path.join(s.int, sub)).isDirectory());
   const recordText = fs.readFileSync(installed.rollbackRecord, "utf8");
   assert.match(recordText, /Source commit: unavailable \(source is not a Git checkout\)/);
   assert.ok(recordText.includes(`'${at("rollback-installer")}' --rollback '${T}'`));
@@ -551,6 +618,7 @@ test("contract install layout, records, locks and rollback paths", { skip: proce
     cwd: s.root, env: s.env, encoding: "utf8", timeout: 30000
   });
   assert.equal(run.status, 0, run.stderr); assert.match(run.stderr, /install.lock recovered explicitly/);
+  checkShapes({ install: [installed, again], recovery: [JSON.parse(run.stdout)] });
   assert.ok(fs.existsSync(at("log"))); assert.equal(fs.existsSync(at("recovery-lock")), false);
   const retry = spawnSync(process.execPath, [path.join(src, "installer.mjs"), "--rollback", JSON.parse(fs.readFileSync(again.receipt)).id], {
     cwd: s.root, env: s.env, encoding: "utf8", timeout: 30000
@@ -562,10 +630,13 @@ test("contract negative fixture copies reject each kind of drift", () => {
   const mutations = [
     ["CLI usage", "  version\n", "  changed-version\n", "CLI usage"],
     ["exit codes", "| 3 | Cleanup", "| 4 | Cleanup", "exit codes"],
+    ["exit codes", "| 75 | Busy: another cleanup or full report holds the scan lock;", "| 75 | The scan lock cannot be taken;", "exit codes: 75 does not say"],
     ["report JSON", "| report | mode,", "| report | renamed_mode,", "JSON report: unexpected mode"],
-    ["report JSON", "caches, homes, errors |", "caches, errors |", "JSON report: unexpected homes"],
+    ["report JSON", "sessions, homes, warnings, errors |", "sessions, warnings, errors |", "JSON report: unexpected homes"],
     ["report JSON", "| home | path,", "| home | renamed_path,", "JSON home: unexpected path"],
     ["cleanup JSON", "| preview | mode,", "| preview | renamed_mode,", "JSON preview: unexpected mode"],
+    ["lanes JSON", "| lane | name,", "| lane | renamed_name,", "JSON lane: unexpected name"],
+    ["installer preview JSON", "| pending | id,", "| pending | renamed_id,", "JSON pending: unexpected id"],
     ["routing export", "| DEVCACHE | R |", "| RENAMED_CACHE | R |", "routing RENAMED_CACHE"],
     ["schema keys", "| 2 | heavy |", "| 2 | renamed_heavy |", "schema v2"],
     ["hook command", "cd-hook\" session-start <", "cd-hook\" renamed-start <", "hook command"],
@@ -575,6 +646,7 @@ test("contract negative fixture copies reject each kind of drift", () => {
   ];
   for (const [pattern, from, to, diagnostic] of mutations) {
     if (pattern === "install layout" && process.platform !== "darwin") continue;
+    if (pattern === "routing export" && process.getuid?.() === 0) continue; // that test is skipped as root
     const s = fixture(), original = source();
     assert.ok(original.includes(from), `mutation anchor: ${pattern}`);
     const file = mk(path.join(s.root, "CONTRACT.md"), original.replace(from, to));
@@ -590,23 +662,63 @@ test("contract negative fixture copies reject each kind of drift", () => {
 });
 
 
-test("contract participates in the standalone document guard", () => {
-  // A containing monorepo whose marketplace name is private: the package documents must not use it.
-  const s = fixture(), top = path.join(s.root, "monorepo"), root = path.join(top, "clean-development");
-  const file = mk(path.join(root, "CONTRACT.md"), source());
-  mk(path.join(top, "README.md"), "# Example monorepo\n");
-  mk(path.join(top, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "example-private" }));
-  const scan = () => spawnSync(process.execPath, [path.join(plugin, "scripts/check-standalone.mjs"), root], {
-    cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000
-  });
-  const good = scan();
+const guard = (s, ...args) => spawnSync(process.execPath, [path.join(plugin, "scripts/check-standalone.mjs"), ...args], {
+  cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000
+});
+// A package of the required documents only, with this contract. The parent folder is no repository.
+function guardFixture() {
+  const s = fixture(), top = path.join(s.root, "outer"), root = path.join(top, "clean-development");
+  for (const name of ["README.md", "AGENTS.md", "CONTRIBUTING.md"]) mk(path.join(root, name), "# Text\n");
+  mk(path.join(root, "CONTRACT.md"), source());
+  return { s, top, root };
+}
+
+test("contract and every other file pass the standalone guard, which refuses each of its forms", () => {
+  const { s, root } = guardFixture(), good = guard(s, root);
   assert.equal(good.status, 0, good.stderr);
-  assert.match(good.stdout, /1 package documents/);
-  fs.appendFileSync(file, "\nprivate example-private reference\n");
-  const bad = scan();
-  assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /CONTRACT.md:.*private-marketplace/);
-  console.log("negative standalone: exit 1; CONTRACT.md: private-marketplace");
+  assert.match(good.stdout, /ok \(4 files\)/);
+  for (const [form, line] of [["source-path", "cd ~/dev/source/thing"], ["package-prefix", "see clean-development/docs/usage.md"],
+    ["marketplace-manifest", "edit marketplace.json"], ["root-bin-path", "run `bin/tool`"], ["mirror-claim", "This is mirrored from elsewhere"],
+    ["person", "decided by G, later"], ["private-tool", "hostman-run x"], ["private-tool", "win-run x"], ["private-tool", "The monorepo installer copies it"]]) {
+    // Not only documents: scripts, policies and the skill ship as well.
+    for (const name of ["CONTRACT.md", "machine/storage.conf", "runtime/lib/x.mjs", "skills/clean-development/SKILL.md"]) {
+      const file = path.join(root, name), before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+      mk(file, `${before ?? ""}\n${line}\n`);
+      const bad = guard(s, root);
+      assert.equal(bad.status, 1, `${form} in ${name}`);
+      assert.match(bad.stderr, new RegExp(`^check-standalone: 1 problem\\(s\\)\n${name.replaceAll(".", "\\.")}:\\d+: ${form}: `));
+      if (before) fs.writeFileSync(file, before); else fs.unlinkSync(file);
+    }
+    mk(path.join(root, "test/x.mjs"), line);
+    assert.equal(guard(s, root).status, 0, `${form} in a test`);
+  }
+  // The folder of all checkouts is a rule of cleanup, not somebody's path.
+  mk(path.join(root, "docs/x.md"), "Repositories lie in ~/dev/source, or elsewhere.\n");
+  assert.equal(guard(s, root).status, 0);
+  for (const name of ["README.md", "AGENTS.md", "CONTRIBUTING.md", "CONTRACT.md"]) {
+    const file = path.join(root, name), before = fs.readFileSync(file);
+    fs.unlinkSync(file);
+    const bad = guard(s, root);
+    assert.equal(bad.status, 1); assert.ok(bad.stderr.includes(`${name}: missing`));
+    fs.writeFileSync(file, before);
+  }
+});
+
+test("the standalone guard reads a containing repository only when it is asked to", () => {
+  const { s, top, root } = guardFixture();
+  mk(path.join(top, "README.md"), "The public copy is mirrored from here.\n");
+  mk(path.join(top, "docs/restore.md"), "Mirrored to the public copy.\n");
+  mk(path.join(top, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "example-private" }));
+  fs.appendFileSync(path.join(root, "CONTRACT.md"), "\nprivate example-private reference\n");
+  assert.equal(guard(s, root).status, 0);
+  const asked = guard(s, root, "--containing-repository");
+  assert.equal(asked.status, 1);
+  assert.match(asked.stderr, /^CONTRACT\.md:\d+: private-marketplace: /m);
+  assert.match(asked.stderr, /^README\.md:1: mirror-claim: /m);
+  assert.doesNotMatch(asked.stderr, /restore\.md/);
+  assert.match(guard(s, root, "--containing-repository", "docs/restore.md", "absent.md").stderr, /^docs\/restore\.md:1: mirror-claim: [^]*^/m);
+  assert.match(guard(s, root, "--containing-repository", "absent.md").stderr, /^absent\.md: missing/m);
+  assert.equal(guard(s, root, "--other").status, 2);
 });
 
 test("contract layout JSON includes checked and skipped roots, findings, info and notes", () => {

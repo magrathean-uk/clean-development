@@ -5,85 +5,93 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { probeLock, readHeldBody, stateFsSupported, testStop, unlinkHeld, withLock } from "./install-lock.mjs";
 
 // The source package and the installed release use the same installer bytes.
 const lib = fs.existsSync(new URL("./lib/conf.mjs", import.meta.url)) ? "./lib" : "./runtime/lib";
 const [
-  { homeDir, hookShimPath, hookShimText, loadConf, logPath, stateDir },
+  { homeDir, hookShimPath, loadConf, logPath, runtimeRoot, stateDir },
   { appendLog, lstatOrNull, readJsonOrNull, safeDirectory, syncDirectory, writeFileAtomic },
   { detect, ensureLayout, layout },
-  { DIGEST_ALGORITHM, IGNORED_RELEASE_NAME, treeDigest }
-] = await Promise.all(["conf", "fsutil", "storage", "release"].map((name) => import(`${lib}/${name}.mjs`)));
+  { DIGEST_ALGORITHM, IGNORED_RELEASE_NAME, treeDigest },
+  { cliLauncherText, hookShimText }
+] = await Promise.all(["conf", "fsutil", "storage", "release", "launch"].map((name) => import(`${lib}/${name}.mjs`)));
 export { treeDigest };
 
 const hash = (b) => createHash("sha256").update(b).digest("hex");
 const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+const SELF = fileURLToPath(import.meta.url);
+const nodePath = (env) => (path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath);
+// The command for a message, complete, so that it can be pasted from any folder.
+const installerCommand = (env, args) => `${quote(nodePath(env))} ${quote(SELF)} ${args}`;
+const cleanEnv = (env) => ({ ...env, BASH_ENV: "/dev/null", ENV: "/dev/null", NODE_OPTIONS: "", NODE_PATH: "" });
+// A started program that hangs must not hang the install. The limit is generous, because a busy Mac is no fault.
+const CHILD_TIMEOUT = 60000;
 function check(command, args, env) {
-  const r = spawnSync(command, args, { env: { ...env, BASH_ENV: "/dev/null", ENV: "/dev/null", NODE_OPTIONS: "", NODE_PATH: "" }, encoding: "utf8", timeout: 10000 });
+  const r = spawnSync(command, args, { env: cleanEnv(env), encoding: "utf8", timeout: CHILD_TIMEOUT });
   if (r.status !== 0 || r.error) throw new Error(`preflight ${command}: ${r.stderr || r.error?.message || r.status}`);
 }
-function syncTree(dir) {
+// Every shell and agent session runs these files, so their modes must not depend on the umask or on the source folder.
+function settleTree(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) syncTree(p);
-    else { const fd = fs.openSync(p, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+    if (entry.isDirectory()) { settleTree(p); continue; }
+    fs.chmodSync(p, fs.statSync(p).mode & 0o111 ? 0o755 : 0o644);
+    const fd = fs.openSync(p, "r");
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   }
+  fs.chmodSync(dir, 0o755);
   syncDirectory(dir);
 }
-function writeFileAtomicCreateOnly(file, data, mode = 0o600, { durable = false, beforePublish } = {}) {
-  const dir = path.dirname(file);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, data, { mode, flag: "wx" });
-    fs.chmodSync(tmp, mode);
-    if (durable) {
-      const fd = fs.openSync(tmp, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    }
-    // A same-directory hard link publishes the complete file atomically and fails with EEXIST
-    // instead of replacing a host-local file created after preflight.
-    beforePublish?.(tmp);
-    fs.linkSync(tmp, file);
-    if (durable) syncDirectory(dir);
-    fs.unlinkSync(tmp);
-    if (durable) syncDirectory(dir);
-  } finally { try { fs.unlinkSync(tmp); } catch { /* promoted or never created */ } }
-}
+class UsageError extends Error {}
 function options(args) {
-  const o = { config: false, replaceConfig: false, dryRun: false };
+  const o = { config: false, replaceConfig: false, dryRun: false, harnesses: [] };
+  const value = (i, message) => { if (!args[i] || args[i].startsWith("-")) throw new UsageError(message); return args[i]; };
   for (let i = 0; i < args.length; i++) {
     switch (args[i]) {
       case "--config": o.config = true; break;
       case "--replace-config": o.replaceConfig = true; break;
       case "--dry-run": o.dryRun = true; break;
-      case "--record-dir": o.recordDir = args[++i]; if (!o.recordDir || o.recordDir.startsWith("-")) throw new Error("--record-dir needs a directory"); break;
-      case "--recover": o.recover = args[++i]; if (!o.recover || o.recover.startsWith("-")) throw new Error("--recover needs a transaction ID"); break;
-      case "--rollback": o.rollback = args[++i]; if (!o.rollback || o.rollback.startsWith("-")) throw new Error("--rollback needs a transaction ID"); break;
+      case "--harness":
+        if (!["claude", "codex"].includes(args[++i])) throw new UsageError("--harness needs claude or codex");
+        o.harnesses.push(args[i]); break;
+      case "--record-dir": o.recordDir = value(++i, "--record-dir needs a directory"); break;
+      case "--recover": o.recover = value(++i, "--recover needs a transaction ID"); break;
+      case "--rollback": o.rollback = value(++i, "--rollback needs a transaction ID"); break;
       case "--accept-current": o.acceptCurrent = true; break;
       case "--help": case "-h": o.help = true; break;
-      default: throw new Error(`unknown argument: ${args[i]}`);
+      default: throw new UsageError(`unknown argument: ${args[i]}`);
     }
   }
-  if (o.replaceConfig && !o.config) throw new Error("--replace-config requires --config");
-  if (o.acceptCurrent && !o.recover) throw new Error("--accept-current requires --recover");
-  if (o.recover && (o.config || o.replaceConfig || o.dryRun || o.recordDir)) throw new Error("--recover cannot be combined with install options");
-  if (o.rollback && (o.recover || o.acceptCurrent || o.config || o.replaceConfig || o.dryRun || o.recordDir)) throw new Error("--rollback cannot be combined with other options");
+  const install = o.config || o.replaceConfig || o.dryRun || o.recordDir || o.harnesses.length;
+  if (o.replaceConfig && !o.config) throw new UsageError("--replace-config requires --config");
+  if (o.acceptCurrent && !o.recover) throw new UsageError("--accept-current requires --recover");
+  if (o.recover && install) throw new UsageError("--recover cannot be combined with install options");
+  if (o.rollback && (o.recover || o.acceptCurrent || install)) throw new UsageError("--rollback cannot be combined with other options");
   return o;
 }
-// The CLI launcher and the version-less hook shim switch releases. env.zsh and storage policy switch only with
-// --config; the optional Colima shim is installed only when the explicit source manifest lists it.
+// The CLI launcher and the version-less hook shim switch releases. The environment file and storage policy switch only with
+// --config; the optional Colima shim is installed only when the explicit source manifest lists it. Recovery touches no
+// other path, so every name that a receipt of an earlier release can hold stays here.
 function ownedFiles(env) {
-  const machine = path.join(homeDir(env), "dev", "machine");
-  return [path.join(machine, "bin", "clean-development"), path.join(machine, "env.zsh"), path.join(machine, "storage.conf"), hookShimPath(env),
-    path.join(machine, "bin", "colima"), path.join(machine, "env.private.zsh"),
-    ...["childenv-allow.list", "codex-homes.list", "claude-settings.list", "claude-profiles.list"].map((name) => path.join(stateDir(env), name)),
-    ...hookTargets(env).map((target) => target.path)];
+  const machine = path.join(homeDir(env), "dev", "machine"), state = stateDir(env);
+  return {
+    launcher: path.join(machine, "bin", "clean-development"), environment: path.join(machine, "env.zsh"),
+    policy: path.join(machine, "storage.conf"), shim: hookShimPath(env),
+    colima: path.join(machine, "bin", "colima"), privateEnvironment: path.join(machine, "env.private.zsh"),
+    childEnvironment: path.join(state, "childenv-allow.list"), codexHomes: path.join(state, "codex-homes.list"),
+    claudeSettings: path.join(state, "claude-settings.list"), claudeProfiles: path.join(state, "claude-profiles.list"),
+    claudeHooks: path.join(homeDir(env), ".claude", "settings.json"), codexHooks: path.join(homeDir(env), ".codex", "hooks.json")
+  };
 }
-function hookTargets(env) {
-  return [{ harness: "claude", path: path.join(homeDir(env), ".claude", "settings.json") },
-    { harness: "codex", path: path.join(homeDir(env), ".codex", "hooks.json") }];
+// folder: the settings folder that the user has moved the harness to, if any.
+function harnesses(env) {
+  const owned = ownedFiles(env);
+  return [
+    { harness: "claude", name: "Claude Code", path: owned.claudeHooks, variable: "CLAUDE_CONFIG_DIR", folder: env.CLAUDE_CONFIG_DIR },
+    { harness: "codex", name: "Codex", path: owned.codexHooks, variable: "CODEX_HOME", folder: env.CODEX_HOME }
+  ];
 }
 // The Codex merge reads config.toml with tomllib (Python 3.11 or later), which the Python of macOS can lack. Takes the
 // first Python that has it, and otherwise the first that starts.
@@ -91,25 +99,46 @@ function findPython(env) {
   let oldPython;
   for (const command of ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3", "/usr/bin/python3"]) {
     const probe = spawnSync(command, ["-I", "-B", "-c", "import sys\ntry:\n    import tomllib\nexcept ImportError:\n    sys.exit(3)"], {
-      env: { ...env, PYTHONHOME: "", PYTHONPATH: "" }, encoding: "utf8", timeout: 5000
+      env: { ...env, PYTHONHOME: "", PYTHONPATH: "" }, encoding: "utf8", timeout: CHILD_TIMEOUT
     });
     if (probe.status === 0) return { python: command, hasTomllib: true };
     if (probe.status === 3) oldPython ??= command;
   }
   return { python: oldPython ?? "python3", hasTomllib: false };
 }
-function plannedHooks(src, env) {
-  const { python, hasTomllib } = findPython(env);
-  return hookTargets(env).map((target) => {
+const samePath = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return path.resolve(a) === path.resolve(b); } };
+// The merged hook settings of each harness. Without an explicit choice only a harness whose settings folder exists gets
+// the hook: the other one is probably not installed.
+function plannedHooks(src, env, chosen) {
+  const files = [], notes = [], merger = path.join(src, "fragments", "merge-hooks.py");
+  let found;
+  const python = () => (found ??= findPython(env));
+  for (const target of harnesses(env)) {
+    if (chosen.length && !chosen.includes(target.harness)) continue;
+    const folder = path.dirname(target.path), fragment = path.join(src, "fragments", `${target.harness}-hooks.json`);
+    const moved = target.folder && !samePath(target.folder, folder);
+    if (moved) notes.push(`${target.variable} is ${target.folder}, so ${target.name} does not read ${target.path}. Merge the hook there with: `
+      + `${quote(python().python)} -I -B ${quote(merger)} ${quote(fragment)} ${quote(path.resolve(target.folder, path.basename(target.path)))}`);
+    const present = !!lstatOrNull(folder);
+    if (!present && !chosen.length) {
+      if (!moved) notes.push(`${folder} does not exist, so no hook is installed for ${target.name}; add --harness ${target.harness} to install it anyway`);
+      continue;
+    }
     const { bytes, mode } = activationState(homeDir(env), target.path);
-    const result = spawnSync(python, ["-I", "-B", path.join(src, "scripts", "plan-hooks.py"), src, target.harness, target.path], {
-      env: { ...env, PYTHONHOME: "", PYTHONPATH: "" }, encoding: "utf8", timeout: 10000
-    });
-    if (result.status !== 0 || result.error) throw new Error(`hook preflight: ${String(result.stderr || result.error?.message || result.status).trimEnd()}${!hasTomllib && /tomllib/.test(result.stderr ?? "") ? "; the Codex merge needs Python 3.11 or later on PATH" : ""}`);
-    // Preserve an already-current document byte for byte, including its permissions.
-    const data = bytes !== null && JSON.stringify(JSON.parse(bytes)) === JSON.stringify(JSON.parse(result.stdout)) ? bytes : result.stdout;
-    return { path: target.path, data, mode: mode ?? 0o600, plannedBefore: { hash: bytes === null ? null : hash(bytes), mode } };
+    const data = present ? mergedHooks(python(), merger, fragment, target.path, env) : fs.readFileSync(fragment);
+    const before = bytes === null ? null : hash(bytes);
+    files.push({ path: target.path, data, mode: mode ?? 0o600, plannedBefore: { hash: before, mode } });
+    if (target.harness === "codex" && hash(data) !== before) notes.push("Codex runs a new or changed hook only after you have approved it: open /hooks in Codex after the install");
+  }
+  return { files, notes };
+}
+function mergedHooks({ python, hasTomllib }, merger, fragment, target, env) {
+  const result = spawnSync(python, ["-I", "-B", merger, "--print", fragment, target], {
+    env: { ...env, PYTHONHOME: "", PYTHONPATH: "" }, timeout: CHILD_TIMEOUT, maxBuffer: 64 * 1024 * 1024
   });
+  if (result.status === 0 && !result.error) return result.stdout;
+  const said = String(result.stderr ?? "").trimEnd() || result.error?.message || result.status;
+  throw new Error(`hook preflight: ${said}${!hasTomllib && /tomllib/.test(said) ? "; the Codex merge needs Python 3.11 or later on PATH" : ""}`);
 }
 function checkedRecordDir(dir) {
   dir = path.resolve(dir);
@@ -118,23 +147,37 @@ function checkedRecordDir(dir) {
   if (!safeDirectory(anchor, dir)) throw new Error(`unsafe rollback record directory: ${dir}`);
   return dir;
 }
+// The commit of the source. Git searches the parent folders, so a package that is only unpacked inside another repository
+// must not get that repository's commit: its files have to be tracked there.
 function sourceCommit(src, env) {
-  const cleanEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("GIT_")));
-  const result = spawnSync("git", ["-C", src, "rev-parse", "HEAD"], {
-    env: { ...cleanEnv, GIT_OPTIONAL_LOCKS: "0" }, encoding: "utf8", timeout: 10000
-  });
-  const commit = result.stdout?.trim();
-  return result.status === 0 && /^[a-f0-9]{40,64}$/.test(commit) ? commit : "unavailable (source is not a Git checkout)";
+  const gitEnv = { ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("GIT_"))), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+  const git = (...args) => spawnSync("git", ["-C", src, ...args], { env: gitEnv, encoding: "utf8", timeout: CHILD_TIMEOUT });
+  const head = git("rev-parse", "HEAD"), commit = head.stdout?.trim();
+  if (head.error || head.status !== 0 || !/^[a-f0-9]{40,64}$/.test(commit)) {
+    if (/not a git repository/i.test(head.stderr ?? "")) return "unavailable (source is not a Git checkout)";
+    return `unavailable (Git failed: ${String(head.error?.message || head.stderr || head.status).trim().split("\n")[0]})`;
+  }
+  if (git("ls-files", "--error-unmatch", "--", "runtime/VERSION", "installer.mjs").status !== 0) return "unavailable (source is not a Git checkout)";
+  // The sample policy is meant to be edited in the checkout, so it is not compared.
+  const status = git("status", "--porcelain", "--", "runtime", "installer.mjs", "install-lock.mjs", "machine/env.zsh", "fragments");
+  if (status.status !== 0) return `${commit} (local changes unknown)`;
+  return status.stdout.trim() ? `${commit} (with local changes)` : commit;
 }
-function recordRollback(src, env, journal, receipt, recordDir) {
-  const previous = journal.files.find((entry) => entry.path === hookShimPath(env));
-  const shim = previous?.beforeHash ? fs.readFileSync(path.join(path.dirname(receipt), "files", String(previous.index)), "utf8") : "";
-  const target = shim.split("\n").find((line) => line.startsWith("rt=")) || "(no previous active target)";
-  const from = target.match(/\/(\d+\.\d+\.\d+)'?$/)?.[1] || "none";
+// The release folder that a hook shim starts, or null.
+function shimRelease(text) {
+  const m = /^rt='(.*)'$/m.exec(text ?? "");
+  return m ? m[1].replaceAll("'\\''", "'") : null;
+}
+// shim: the text of the hook shim before this install, if there was one.
+function recordRollback(src, env, journal, receipt, recordDir, shim) {
+  const target = shim?.split("\n").find((line) => line.startsWith("rt=")) || "(no previous active target)";
+  const from = /^\d+\.\d+\.\d+$/.exec(path.basename(shimRelease(shim) ?? ""))?.[0] || "none";
   const file = path.join(checkedRecordDir(recordDir), `rollback-${journal.id}-from-${from}-to-${journal.version}.md`);
-  const command = `${quote(path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath)} ${quote(path.join(journal.runtime, "installer.mjs"))} --rollback ${quote(journal.id)}`;
-  const text = `# Release rollback\n\nTransaction: ${journal.id}\nFrom version: ${from}\nTo version: ${journal.version}\nSource commit: ${sourceCommit(src, env)}\nPrevious active target: ${target}\nReceipt: ${receipt}\nRollback command (restores activation files and hooks; retains both releases):\n\n\`\`\`sh\n${command}\n\`\`\`\n`;
-  writeFileAtomicCreateOnly(file, text, 0o600, { durable: true, beforePublish(tmp) {
+  const command = `${quote(nodePath(env))} ${quote(path.join(journal.runtime, "installer.mjs"))} --rollback ${quote(journal.id)}`;
+  const text = `# Release rollback\n\nTransaction: ${journal.id}\nFrom version: ${from}\nTo version: ${journal.version}\nSource commit: ${sourceCommit(src, env)}\nPrevious active target: ${target}\nReceipt: ${receipt}\nRollback command (restores activation files and hooks; retains both releases):\n\n\`\`\`sh\n${command}\n\`\`\`\n`
+    + (from === "none" ? "" : `\nAn older release refuses a storage.conf with keys that it does not know. The rollback leaves your storage.conf as it is and names such keys, so that you can remove them.\n`);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+  writeFileAtomic(file, text, 0o600, { durable: true, exclusive: true, beforePublish(tmp) {
     // Persist ownership before the link so recovery can distinguish our record from an existing file.
     journal.rollbackRecord = file;
     journal.rollbackRecordIdentity = recordIdentity(tmp);
@@ -162,12 +205,9 @@ function removeUncommittedRecord(file, identity) {
   } catch (e) { if (e.code !== "ENOENT") throw e; }
 }
 const PRIVATE_SIDECARS = new Map([
-  ["machine/env.private.zsh", (env) => path.join(homeDir(env), "dev", "machine", "env.private.zsh")],
-  ["machine/clean-env-allow.list", (env) => path.join(stateDir(env), "childenv-allow.list")],
-  ["machine/clean-development/codex-homes.list", (env) => path.join(stateDir(env), "codex-homes.list")],
-  ["machine/clean-development/claude-settings.list", (env) => path.join(stateDir(env), "claude-settings.list")],
-  ["machine/clean-development/claude-profiles.list", (env) => path.join(stateDir(env), "claude-profiles.list")],
-  ["clean-development/machine/colima", (env) => path.join(homeDir(env), "dev", "machine", "bin", "colima")]
+  ["machine/env.private.zsh", "privateEnvironment"], ["machine/clean-env-allow.list", "childEnvironment"],
+  ["machine/clean-development/codex-homes.list", "codexHomes"], ["machine/clean-development/claude-settings.list", "claudeSettings"],
+  ["machine/clean-development/claude-profiles.list", "claudeProfiles"], ["clean-development/machine/colima", "colima"]
 ]);
 function readTrustedSource(file, label) {
   let fd;
@@ -195,7 +235,7 @@ function privateSidecars(src, env) {
   const files = [];
   for (const relative of manifest.sidecars) {
     const source = path.join(parent, relative), data = readTrustedSource(source, "private sidecar source");
-    const target = PRIVATE_SIDECARS.get(relative)(env), targetStat = lstatOrNull(target);
+    const target = ownedFiles(env)[PRIVATE_SIDECARS.get(relative)], targetStat = lstatOrNull(target);
     if (targetStat) {
       if (!targetStat.isFile() && !targetStat.isSymbolicLink()) throw new Error(`unsafe private sidecar target: ${target}`);
       continue; // Existing host-local extensions and registries are user-managed.
@@ -238,44 +278,158 @@ function transactionId(earlier) {
   return `${new Date(time).toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`;
 }
 
-// Recovery touches only intended activation files, only if their current bytes are this transaction's
-// output (or already restored). A concurrent/user edit is a conflict, never overwritten by rollback. A file whose folder
-// is no longer safe or whose backup cannot be used is a conflict as well, and the run fails with the reason once the
-// other files are restored. acceptCurrent leaves every such file as it is, so an unfinished install can always be ended.
+// Receipts. A status outside FINISHED means that an install or a rollback stopped half way.
+const FINISHED = ["committed", "rolled-back", "recovered-preserving-conflicts"];
+const receiptsDir = (env) => path.join(stateDir(env), "installations");
+// Returns null when there is no receipt: that run ended before it changed anything. One that exists and cannot be used
+// gets a `problem`, because it may stand for files that are half switched.
+function readReceipt(dir) {
+  const file = path.join(dir, "receipt.json");
+  try {
+    if (!fs.lstatSync(file).isFile()) return { file, problem: "not a regular file" };
+    const receipt = JSON.parse(fs.readFileSync(file, "utf8"));
+    return typeof receipt?.status === "string" && Array.isArray(receipt.files) ? { file, receipt } : { file, problem: "not an install receipt" };
+  } catch (e) { return ["ENOENT", "ENOTDIR"].includes(e.code) ? null : { file, problem: e.code || e.message }; }
+}
+const damagedReceipt = ({ file, problem }) => `cannot read the install receipt ${file} (${problem}), so an install may be half finished. `
+  + `Restore that file from a backup, or check the active files and then move ${path.dirname(file)} to the Trash`;
+// Every receipt, the oldest first.
+function receipts(env) {
+  const root = receiptsDir(env), st = lstatOrNull(root);
+  if (!st) return [];
+  if (!st.isDirectory()) throw new Error(`unsafe install receipts directory: ${root}`);
+  return fs.readdirSync(root).sort().flatMap((id) => { const found = readReceipt(path.join(root, id)); return found ? [{ id, ...found }] : []; });
+}
+const recoverCommand = (env, id) => installerCommand(env, `--recover ${id}`);
+// What has to be finished before another install, or null.
+function pendingTransaction(env) {
+  for (const found of receipts(env)) {
+    const { id, file, receipt, problem } = found;
+    if (problem) return { id, status: "unreadable", receipt: file, recover: null, message: damagedReceipt(found) };
+    if (!FINISHED.includes(receipt.status)) return { id, status: receipt.status, receipt: file, recover: recoverCommand(env, id),
+      message: `unfinished install transaction ${id} (${receipt.status}) needs recovery before another install; run ${recoverCommand(env, id)} `
+        + `(with --accept-current after you have reviewed a conflicting edit); its receipt is ${file}` };
+  }
+  return null;
+}
+// The bytes that the last committed install left at each path.
+function installedHashes(env) {
+  return new Map(receipts(env).filter(({ receipt }) => receipt?.status === "committed")
+    .flatMap(({ receipt }) => receipt.files.map((entry) => [entry.path, entry.afterHash])));
+}
+
+// Whether p holds exactly these bytes with this mode; a null digest means that nothing is there.
+function holds(p, digest, mode) {
+  const st = lstatOrNull(p);
+  return st ? st.isFile() && (st.mode & 0o777) === mode && hash(fs.readFileSync(p)) === digest : digest === null;
+}
+class ChangedError extends Error {}
+// Replaces p unless somebody has changed it since `digest` and `mode` were read. The last look comes after the slow flush
+// of the new bytes. The temporary file carries the transaction's ID, so that recovery can remove what a killed run left.
+function replaceUnchanged(p, data, mode, id, before) {
+  writeFileAtomic(p, data, mode, { durable: true, id, beforePublish() {
+    if (!holds(p, before.hash, before.mode)) throw new ChangedError(`activation conflict: ${p}`);
+  } });
+}
+
+const MANAGED_HOOK = /Application Support\/clean-development|\/runtime\/clean-development\/|\/clean-development\/runtime\//;
+const hookCommand = (harness) => `"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" session-start ${harness}`;
+// Whether JSON.parse and JSON.stringify keep the value of every number in the text.
+const plainNumbers = (text) => (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [])
+  .every((token) => Number.isFinite(Number(token)) && token.replace(/[eE].*/, "").replace(/\D/g, "").replace(/^0+/, "").length <= 15);
+// `now` without the entry that the install added to the `before` settings, or null when that is not clear: a file that is
+// not valid or would not survive being written again, an entry that the user has customised, or an older managed entry
+// that would have to come back. fixedPositions: something else keeps the positions of the hooks, so none may move up.
+function withoutHook(now, before, harness, fixedPositions) {
+  const text = now.toString("utf8"), bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const managed = (hooks) => MANAGED_HOOK.test(JSON.stringify(hooks ?? null));
+  if (!Buffer.from(text).equals(now)) return null; // not UTF-8, so writing it again would change it
+  let doc, old;
+  try { doc = JSON.parse(text.slice(bom.length)); old = before ? JSON.parse(before.toString("utf8").replace(/^\uFEFF/, "")) : {}; } catch { return null; }
+  if (!isObject(doc) || !isObject(old) || managed(old.hooks) || !plainNumbers(text)) return null;
+  if (!managed(doc.hooks)) return now;
+  const groups = doc.hooks.SessionStart;
+  if (!Array.isArray(groups)) return null;
+  const kept = groups.flatMap((group) => {
+    if (!Array.isArray(group?.hooks)) return [group];
+    const handlers = group.hooks.filter((handler) => handler?.command !== hookCommand(harness));
+    return handlers.length === group.hooks.length ? [group] : handlers.length ? [{ ...group, hooks: handlers }] : [];
+  });
+  const others = (list) => list.flatMap((group, g) => (Array.isArray(group?.hooks) ? group.hooks : [])
+    .flatMap((handler, h) => (handler?.command === hookCommand(harness) ? [] : [`${g}:${h}`]))).join();
+  if (fixedPositions && others(groups) !== others(kept)) return null;
+  if (kept.length || Object.hasOwn(old.hooks ?? {}, "SessionStart")) doc.hooks.SessionStart = kept; else delete doc.hooks.SessionStart;
+  if (!Object.keys(doc.hooks).length && !Object.hasOwn(old, "hooks")) delete doc.hooks;
+  if (managed(doc.hooks)) return null;
+  const json = JSON.stringify(doc, null, /\n([ \t]+)/.exec(text)?.[1] ?? "") + /\s*$/.exec(text)[0].replaceAll("\r\n", "\n");
+  return Buffer.from(bom + (text.includes("\r\n") ? json.replaceAll("\n", "\r\n") : json));
+}
+
+// Recovery touches only intended activation files, only if their current bytes are this transaction's output (or already
+// restored). An edit made since then is never overwritten: in a hook settings file only the entry that the install added
+// is taken out, an edited storage.conf is the user's policy and stays, and every other edited file is a conflict. So is
+// a file whose folder is no longer safe or that cannot be put back; the others are still restored, and `notes` gives the
+// reasons. acceptCurrent leaves the files in conflict as they are, so an unfinished install can always be ended.
 export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
-  const record = uncommittedRecordPath(journal);
-  const allowed = new Set(ownedFiles(env)), conflicts = [], preserved = [];
-  const conflict = (file) => (acceptCurrent ? preserved : conflicts).push(file);
-  const problems = [];
-  const unusable = (file, reason) => { conflict(file); if (!acceptCurrent) problems.push(reason); };
-  for (const entry of [...journal.files].reverse()) {
-    if (!entry.intent || unchangedEntry(entry)) continue;
-    if (!allowed.has(entry.path)) throw new Error(`unsafe recovery target: ${entry.path}`);
-    if (!safeDirectory(homeDir(env), path.dirname(entry.path))) {
-      unusable(entry.path, unsafePath(`unsafe recovery target: ${entry.path}`, homeDir(env), entry.path).message);
-      continue;
-    }
-    const st = lstatOrNull(entry.path);
-    if (st && (!st.isFile() || st.isSymbolicLink())) { conflict(entry.path); continue; }
-    const current = st ? hash(fs.readFileSync(entry.path)) : null;
-    if (current === entry.beforeHash && (!st || (st.mode & 0o777) === entry.beforeMode)) continue;
-    if (current !== entry.afterHash || (st && (st.mode & 0o777) !== entry.afterMode)) { conflict(entry.path); continue; }
-    if (entry.beforeHash === null) fs.unlinkSync(entry.path);
-    else {
+  const record = uncommittedRecordPath(journal), receipt = path.join(dir, "receipt.json"), home = homeDir(env), owned = ownedFiles(env);
+  const allowed = new Set(Object.values(owned)), hooks = new Map(harnesses(env).map((target) => [target.path, target.harness]));
+  // From the last to the first, but the shim at the end: whether it can go depends on the hook settings.
+  const entries = journal.files.filter((entry) => entry.intent && !unchangedEntry(entry)).reverse()
+    .sort((a, b) => (a.path === owned.shim) - (b.path === owned.shim));
+  for (const entry of entries) if (!allowed.has(entry.path)) throw new Error(`unsafe recovery target: ${entry.path}`);
+  // A rollback that is cut off from here on blocks the next install, and --rollback or --recover finishes it.
+  if (journal.status === "committed") { journal.status = "rolling-back"; saveJournal(receipt, journal); }
+  const conflicts = [], preserved = [], accepted = [], notes = [];
+  const conflict = (file, reason) => { (acceptCurrent ? accepted : conflicts).push(file); if (!acceptCurrent) notes.push(reason); };
+  for (const entry of entries) {
+    const file = entry.path, harness = hooks.get(file);
+    if (!safeDirectory(home, path.dirname(file))) { conflict(file, unsafePath(`unsafe recovery target: ${file}`, home, file).message); continue; }
+    const changed = `${file} was changed after the install and stays as it is`;
+    try {
+      const leftover = `${file}.${journal.id}.tmp`;
+      if (lstatOrNull(leftover)?.isFile()) fs.unlinkSync(leftover);
+      const st = lstatOrNull(file);
+      if (st && !st.isFile()) { conflict(file, `${file} is no longer a regular file and stays as it is`); continue; }
+      const now = st ? fs.readFileSync(file) : null, digest = now && hash(now), mode = st ? st.mode & 0o777 : null;
+      if (digest === entry.beforeHash && (!st || mode === entry.beforeMode)) continue;
+      const edited = digest !== entry.afterHash || (st && mode !== entry.afterMode);
       const backup = path.join(dir, "files", String(entry.index));
-      let bytes = null;
-      try { bytes = fs.readFileSync(backup); } catch { /* missing or unreadable */ }
-      if (!bytes || hash(bytes) !== entry.beforeHash) {
-        unusable(entry.path, `the backup of ${entry.path} is missing or damaged: ${backup}`);
+      if (edited && file === owned.policy) {
+        preserved.push(file);
+        notes.push(`${changed}${entry.beforeHash === null ? "" : `; the policy from before the install is ${backup}`}`);
         continue;
       }
-      writeFileAtomic(entry.path, bytes, entry.beforeMode, { durable: true });
-    }
+      let bytes = null;
+      if (entry.beforeHash !== null) {
+        try { bytes = fs.readFileSync(backup); } catch { /* missing or unreadable */ }
+        if (bytes && hash(bytes) !== entry.beforeHash) bytes = null;
+      }
+      const usable = bytes !== null || entry.beforeHash === null;
+      if (edited) {
+        // Codex keeps trust and switches in config.toml by position: a hook that moved up would get those of another one.
+        const fixedPositions = harness === "codex" && !!lstatOrNull(path.join(path.dirname(file), "config.toml"));
+        const rest = harness && now && usable ? withoutHook(now, bytes, harness, fixedPositions) : null;
+        if (!rest) { conflict(file, changed); continue; }
+        if (rest === now) continue;
+        replaceUnchanged(file, rest, mode, journal.id, { hash: digest, mode });
+        notes.push(`${file} was changed after the install, so only the clean-development hook was taken out`);
+      } else if (!usable) conflict(file, `the backup of ${file} is missing or damaged: ${backup}`);
+      else if (bytes) replaceUnchanged(file, bytes, entry.beforeMode, journal.id, { hash: digest, mode });
+      else {
+        // Also the settings of a harness that lives elsewhere: an install tells the user how to merge the hook there.
+        const elsewhere = harnesses(env).filter((target) => target.folder).map((target) => path.resolve(target.folder, path.basename(target.path)));
+        const callers = file === owned.shim ? [...new Set([...[...conflicts, ...accepted].filter((p) => hooks.has(p)), ...elsewhere])].filter(namesShim) : [];
+        if (callers.length) { preserved.push(file); notes.push(`${file} stays, because ${callers.join(" and ")} still calls it`); continue; }
+        fs.unlinkSync(file);
+        // Only a folder that the install made and that is empty again.
+        if (entry.createdFolder) try { fs.rmdirSync(path.dirname(file)); } catch { /* in use */ }
+      }
+    } catch (e) { conflict(file, e instanceof ChangedError ? changed : `cannot restore ${file}: ${e.message}`); }
   }
-  const receipt = path.join(dir, "receipt.json");
-  journal.status = conflicts.length ? "recovery-required" : preserved.length ? "recovered-preserving-conflicts" : "rolled-back";
+  journal.status = conflicts.length ? "recovery-required" : accepted.length ? "recovered-preserving-conflicts" : "rolled-back";
   journal.conflicts = conflicts;
-  journal.preserved = preserved;
+  journal.preserved = [...accepted, ...preserved];
   saveJournal(receipt, journal);
   if (record) {
     try { removeUncommittedRecord(record, journal.rollbackRecordIdentity); }
@@ -285,119 +439,193 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
       catch (journalError) { installerLog(env, `rollback record removal failed: ${error.message}; could not update receipt: ${journalError.message}`); }
     }
   }
-  if (problems.length) throw new Error(`${problems.join("; ")}; repair that and run install.sh --recover ${journal.id}, or add --accept-current to leave the named files as they are`);
-  return { status: journal.status, conflicts, preserved };
+  return { status: journal.status, conflicts, preserved: journal.preserved, notes };
+}
+// In doubt it does: a hook that calls a missing file would fail every session.
+function namesShim(file) {
+  try { return fs.readFileSync(file, "utf8").includes("/clean-development/active/bin/cd-hook"); } catch (e) { return e.code !== "ENOENT"; }
+}
+// The one line for a run that left files in conflict.
+const unresolved = (env, id, conflicts) => `not restored: ${conflicts.join(", ")}. Look at ${conflicts.length > 1 ? "these files" : "this file"}, `
+  + `then run ${recoverCommand(env, id)} --accept-current to keep what is there now, or the same command without --accept-current to try again`;
+
+// Folders of this tool, and everything in an installed release, that another account could write to.
+function looseEntries(env, release) {
+  const machine = path.join(homeDir(env), "dev", "machine"), active = path.dirname(path.dirname(hookShimPath(env))), found = [];
+  const look = (p, below) => {
+    const st = lstatOrNull(p);
+    if (!st || st.isSymbolicLink()) return;
+    if (st.mode & 0o022) found.push({ path: p, mode: st.mode & 0o7777 & ~0o022 });
+    if (below && st.isDirectory()) for (const name of fs.readdirSync(p)) look(path.join(p, name), true);
+  };
+  for (const p of [machine, path.join(machine, "bin"), path.join(machine, "runtime"), runtimeRoot(env), active, path.join(active, "bin"),
+    path.join(machine, "state"), stateDir(env), receiptsDir(env)]) look(p, false);
+  look(release, true);
+  return found;
+}
+// The first entry in which an installed release differs from the source, for a message.
+function firstDifference(release, runtime, installerFiles) {
+  const list = (root, extra = []) => {
+    const rows = new Map(extra.map((file) => [path.basename(file), hash(fs.readFileSync(file))]));
+    (function visit(dir) {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, entry.name);
+        if (entry.name === IGNORED_RELEASE_NAME) continue;
+        if (entry.isDirectory()) visit(p); else rows.set(path.relative(root, p), entry.isFile() ? hash(fs.readFileSync(p)) : "special");
+      }
+    })(root);
+    return rows;
+  };
+  const installed = list(release), source = list(runtime, installerFiles);
+  return [...new Set([...installed.keys(), ...source.keys()])].sort().find((name) => installed.get(name) !== source.get(name)) ?? "a file mode";
+}
+// Refuses an installed release with other contents: open sessions may be running it.
+function checkRelease(release, digest, runtime, installerFiles) {
+  if (!lstatOrNull(release)) return false;
+  let difference;
+  try {
+    if (treeDigest(release) === digest) return true;
+    difference = `first difference: ${firstDifference(release, runtime, installerFiles)}`;
+  } catch (e) { difference = e.message; }
+  throw new Error(`release ${path.basename(release)} is already installed with other contents: ${release} (${difference}); no files changed. `
+    + "Move that folder to the Trash and run the installer again, or install a newer release. If you changed the package yourself, give it a new version");
 }
 
-export function installPackage(src, env, { config = false, replaceConfig = false, dryRun = false, recordDir, onPhase = () => {} } = {}) {
+export function installPackage(src, env, { config = false, replaceConfig = false, dryRun = false, harnesses: chosen = [], recordDir, onPhase = () => {} } = {}) {
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (major < 20 || (major === 20 && minor < 12)) throw new Error("Node >= 20.12 required");
-  const home = homeDir(env), machine = path.join(home, "dev", "machine");
+  const home = homeDir(env), machine = path.join(home, "dev", "machine"), owned = ownedFiles(env);
   const runtime = path.join(src, "runtime"), version = fs.readFileSync(path.join(runtime, "VERSION"), "utf8").trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("invalid release version");
   const installerFiles = ["installer.mjs", "install-lock.mjs"].map((name) => path.join(src, name));
   const digest = treeDigest(runtime, installerFiles);
-  const dest = path.join(machine, "runtime", "clean-development", version);
-  const policyFile = path.join(machine, "storage.conf");
-  const useSourcePolicy = config && (replaceConfig || !lstatOrNull(policyFile));
-  const conf = loadConf(env, useSourcePolicy ? { text: fs.readFileSync(path.join(src, "machine", "storage.conf"), "utf8") } : {});
+  const dest = path.join(runtimeRoot(env), version);
+  const useSourcePolicy = config && (replaceConfig || !lstatOrNull(owned.policy));
+  const sourcePolicy = path.join(src, "machine", "storage.conf"), sourceEnvironment = path.join(src, "machine", "env.zsh");
+  const conf = loadConf(env, useSourcePolicy ? { text: fs.readFileSync(sourcePolicy, "utf8") } : {});
   if (!conf.valid) throw new Error(`storage.conf invalid: ${conf.errors.join("; ")}`);
   if (!safeDirectory(home, machine)) throw unsafePath("unsafe machine directory topology", home, machine);
-  if (lstatOrNull(dest) && treeDigest(dest) !== digest) throw new Error(`immutable release differs: ${dest}; bump the version, never replace active bytes`);
-  const node = quote(path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath);
-  const cli = quote(path.join(dest, "bin", "clean-development.mjs")), fallback = quote(path.join(dest, "bin", "clean-development"));
-  const files = [{ path: ownedFiles(env)[0], data: `#!/bin/sh\nnode=${node}\nnode_ok() { [ -x "$1" ] && "$1" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major < 20 || (major === 20 && minor < 12) ? 1 : 0)' >/dev/null 2>&1; }\nif node_ok "$node"; then exec "$node" ${cli} "$@"; fi\nexec ${fallback} "$@"\n`, mode: 0o755 },
-    { path: ownedFiles(env)[3], data: hookShimText(env, version), mode: 0o755 }];
+  if (!safeDirectory(home, stateDir(env)) || !safeDirectory(home, path.dirname(dest))) throw new Error("unsafe install state/runtime topology");
+  const installed = checkRelease(dest, digest, runtime, installerFiles);
+  const notes = [...conf.warnings], pending = pendingTransaction(env);
+  if (pending) notes.push(pending.message);
+  const files = [{ path: owned.launcher, data: cliLauncherText(nodePath(env), dest), mode: 0o755 },
+    { path: owned.shim, data: hookShimText(env, version), mode: 0o755 }];
   if (config) {
-    const sidecars = privateSidecars(src, env);
-    files.push(...sidecars);
-    files.push({ path: ownedFiles(env)[1], data: fs.readFileSync(path.join(src, "machine", "env.zsh")), mode: 0o644 });
-    if (useSourcePolicy) files.push({ path: policyFile, data: fs.readFileSync(path.join(src, "machine", "storage.conf")), mode: 0o644 });
-  }
-  files.push(...plannedHooks(src, env));
-  recordDir = checkedRecordDir(recordDir || path.join(machine, "runtime", "clean-development", "rollback"));
+    files.push(...privateSidecars(src, env));
+    files.push({ path: owned.environment, data: fs.readFileSync(sourceEnvironment), mode: 0o644 });
+    if (useSourcePolicy) files.push({ path: owned.policy, data: fs.readFileSync(sourcePolicy), mode: 0o644 });
+  } else if (lstatOrNull(owned.environment) && !fs.readFileSync(owned.environment).equals(fs.readFileSync(sourceEnvironment)))
+    notes.push(`${owned.environment} differs from the one in release ${version}; add --config to install that one, so that shells and commands follow the same rules`);
+  let hooks;
+  // An edited hook can be what an unfinished rollback left, so its refusal names that one too.
+  try { hooks = plannedHooks(src, env, chosen); } catch (e) { throw pending ? new Error(`${e.message}; ${pending.message}`) : e; }
+  files.push(...hooks.files);
+  notes.push(...hooks.notes);
+  recordDir = checkedRecordDir(recordDir || path.join(runtimeRoot(env), "rollback"));
   for (const file of files) {
     const st = lstatOrNull(file.path);
     if (!safeDirectory(home, path.dirname(file.path)) || (st && (!st.isFile() || st.isSymbolicLink()))) throw unsafePath(`unsafe activation target: ${file.path}`, home, file.path);
   }
-  for (const dir of ["lib", "bin"]) for (const f of fs.readdirSync(path.join(runtime, dir)).filter((f) => f.endsWith(".mjs"))) check(process.execPath, ["--check", path.join(runtime, dir, f)], env);
-  for (const f of ["cd-hook", "clean-development"]) check("/bin/sh", ["-n", path.join(runtime, "bin", f)], env);
-  const colimaSidecar = files.find((f) => f.path === ownedFiles(env)[4]);
+  // The same bytes passed these checks when they were installed.
+  if (!installed) {
+    const modules = fs.readdirSync(path.join(runtime, "lib")).filter((f) => f.endsWith(".mjs")).map((f) => pathToFileURL(path.join(runtime, "lib", f)).href);
+    check(process.execPath, ["--input-type=module", "-e", "for (const url of process.argv.slice(1)) await import(url);", ...modules], env);
+    for (const f of ["cd-hook", "clean-development"]) {
+      check(process.execPath, ["--check", path.join(runtime, "bin", `${f}.mjs`)], env);
+      check("/bin/sh", ["-n", path.join(runtime, "bin", f)], env);
+    }
+  }
+  const colimaSidecar = files.find((f) => f.path === owned.colima);
   if (config && colimaSidecar) check("/bin/sh", ["-n", colimaSidecar.source], env);
-  if (config) for (const shell of ["/bin/zsh", "/bin/bash"]) check(shell, ["-f", "-n", path.join(src, "machine", "env.zsh")], env);
-  const candidates = [conf.internalRoot];
-  if (detect(conf, env, { probe: false, create: false }).mode === "external") candidates.push(conf.externalCache);
-  for (const root of candidates) for (const sub of ["deps", "builds", "scratch", "trash"]) {
+  if (config) for (const shell of ["/bin/zsh", "/bin/bash"]) check(shell, ["-f", "-n", sourceEnvironment], env);
+  const candidates = [conf.internalRoot], expected = detect(conf, env, { probe: false, create: false });
+  if (expected.mode === "external") candidates.push(conf.externalCache);
+  for (const root of candidates) for (const sub of ["deps", "builds", "scratch"]) {
     if (!safeDirectory(root, layout(root)[sub], { missingAnchor: true })) throw new Error(`unsafe cache layout: ${layout(root)[sub]}`);
   }
+  const dev = path.dirname(machine);
+  if ((lstatOrNull(dev)?.mode ?? 0) & 0o022) notes.push(`other accounts can write to ${dev} and could replace what your shells run; to stop that, run chmod go-w ${quote(dev)}`);
+  const loose = looseEntries(env, dest);
+  if (loose.length) notes.push(`write permission for other accounts is taken away from ${loose[0].path}${loose.length > 1 ? ` and ${loose.length - 1} more` : ""}`);
+  // An install replaces these files whole, so an edit in them must not disappear without a word.
+  const last = installedHashes(env);
+  const replacesEdit = (file, bytes) => !file.createOnly && !file.plannedBefore && bytes !== null && hash(bytes) !== hash(file.data) && hash(bytes) !== last.get(file.path);
+  const editNote = (file, copy) => `replaces local changes: ${file.path}; ${copy}${file.path === owned.environment ? `. Settings of this Mac belong in ${owned.privateEnvironment}` : ""}`;
   const plan = { version, digest, digestAlgorithm: DIGEST_ALGORITHM, runtime: dest,
     files: files.map((f) => f.path), policy: useSourcePolicy ? "install source policy" : "preserve existing policy/defaults" };
   onPhase("preflight");
-  if (dryRun) return { status: "preview", ...plan };
-  // Validate all paths before creating a journal/lock or publishing a release.
-  if (!safeDirectory(home, stateDir(env)) || !safeDirectory(home, path.dirname(dest))) throw new Error("unsafe install state/runtime topology");
+  if (dryRun) {
+    for (const file of files) if (replacesEdit(file, activationState(home, file.path).bytes)) notes.push(editNote(file, "the install keeps a copy"));
+    return { status: "preview", ...plan, pending: pending && { id: pending.id, status: pending.status, receipt: pending.receipt, recover: pending.recover }, notes };
+  }
+  // All paths are validated before a journal or lock is created or a release published.
   requireStateFs(env);
   recoverStrandedGuard(env, { explicit: false });
   return withInstallLock(env, { explicit: false }, () => {
-    const receiptRoot = path.join(stateDir(env), "installations"), receiptRootStat = lstatOrNull(receiptRoot);
-    if (receiptRootStat && (!receiptRootStat.isDirectory() || receiptRootStat.isSymbolicLink())) throw new Error(`unsafe install receipts directory: ${receiptRoot}`);
-    const pending = receiptRootStat ? fs.readdirSync(receiptRoot).flatMap((entry) => {
-      const dir = path.join(receiptRoot, entry), receiptFile = path.join(dir, "receipt.json");
-      if (!lstatOrNull(dir)?.isDirectory() || lstatOrNull(dir)?.isSymbolicLink()) return [];
-      const receiptStat = lstatOrNull(receiptFile);
-      if (!receiptStat?.isFile() || receiptStat.isSymbolicLink()) return [];
-      const receipt = readJsonOrNull(receiptFile);
-      return receipt && !["committed", "rolled-back", "recovered-preserving-conflicts"].includes(receipt.status) ? [{ id: receipt.id, file: receiptFile, status: receipt.status }] : [];
-    }) : [];
-    if (pending.length) throw new Error(`unfinished install transaction ${pending[0].id || "(unknown)"} (${pending[0].status}) needs recovery before another install; inspect ${pending[0].file} and run install.sh --recover ID (or --recover ID --accept-current after reviewing a conflicting edit)`);
-    const id = transactionId(receiptRootStat ? fs.readdirSync(receiptRoot) : []);
-    const dir = path.join(stateDir(env), "installations", id);
+    const unfinished = pendingTransaction(env);
+    if (unfinished) throw new Error(unfinished.message);
+    for (const entry of loose) try { fs.chmodSync(entry.path, entry.mode); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    const root = receiptsDir(env);
+    const id = transactionId(lstatOrNull(root) ? fs.readdirSync(root) : []), dir = path.join(root, id);
     fs.mkdirSync(path.join(dir, "files"), { recursive: true, mode: 0o700 });
     const journal = { schemaVersion: 1, id, status: "prepared", ...plan, files: [] };
     const receipt = path.join(dir, "receipt.json");
     const stage = `${dest}.installing-${id}`;
     try {
+      let shim = null;
       for (const [index, file] of files.entries()) {
         const { bytes, mode } = activationState(home, file.path);
         if (file.plannedBefore && ((bytes === null ? null : hash(bytes)) !== file.plannedBefore.hash || mode !== file.plannedBefore.mode))
           throw new Error(`hook changed after preflight: ${file.path}`);
-        if (bytes) writeFileAtomic(path.join(dir, "files", String(index)), bytes, 0o600, { durable: true });
-        journal.files.push({ index, path: file.path, createOnly: file.createOnly === true, beforeHash: bytes === null ? null : hash(bytes), beforeMode: mode,
-          afterHash: hash(file.data), afterMode: file.mode, intent: false });
+        if (file.path === owned.shim) shim = bytes?.toString("utf8") ?? null;
+        const entry = { index, path: file.path, createOnly: file.createOnly === true, beforeHash: bytes === null ? null : hash(bytes), beforeMode: mode,
+          afterHash: hash(file.data), afterMode: file.mode, intent: false };
+        journal.files.push(entry);
+        // Settings files can hold keys, so there is no copy of a file that stays as it is.
+        if (!bytes || unchangedEntry(entry)) continue;
+        const backup = path.join(dir, "files", String(index));
+        writeFileAtomic(backup, bytes, 0o600, { durable: true });
+        if (replacesEdit(file, bytes)) notes.push(editNote(file, `the previous file is kept as ${backup}`));
       }
       saveJournal(receipt, journal);
-      if (lstatOrNull(dest) && treeDigest(dest) !== digest) throw new Error("immutable release changed after preflight");
-      if (!lstatOrNull(dest)) {
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (!checkRelease(dest, digest, runtime, installerFiles)) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
         fs.cpSync(runtime, stage, { recursive: true, errorOnExist: true, force: false, filter: (from) => path.basename(from) !== IGNORED_RELEASE_NAME });
         for (const file of installerFiles) fs.cpSync(file, path.join(stage, path.basename(file)), { errorOnExist: true, force: false });
+        settleTree(stage);
         if (treeDigest(stage) !== digest) throw new Error("staged release digest mismatch");
-        syncTree(stage);
         onPhase("staged");
         fs.renameSync(stage, dest);
         syncDirectory(path.dirname(dest));
       }
       journal.status = "activating"; saveJournal(receipt, journal); onPhase("runtime-published");
-      recordRollback(src, env, journal, receipt, recordDir);
+      recordRollback(src, env, journal, receipt, recordDir, shim);
       onPhase("rollback-recorded");
       for (const [index, file] of files.entries()) {
-        const current = activationState(home, file.path), expected = journal.files[index];
-        if (file.createOnly && (expected.beforeHash !== null || current.bytes !== null)) {
+        const current = activationState(home, file.path), entry = journal.files[index];
+        if (file.createOnly && (entry.beforeHash !== null || current.bytes !== null)) {
           onPhase(`file-preserved-${index}`);
           continue;
         }
-        if ((current.bytes === null ? null : hash(current.bytes)) !== expected.beforeHash || current.mode !== expected.beforeMode)
+        if ((current.bytes === null ? null : hash(current.bytes)) !== entry.beforeHash || current.mode !== entry.beforeMode)
           throw new Error(`activation conflict: ${file.path}`);
-        if (unchangedEntry(expected)) { onPhase(`file-${index}`); continue; }
+        if (unchangedEntry(entry)) { onPhase(`file-${index}`); continue; }
         // Refused pre-activation edits are not ours to restore, even when they happen to
         // match the planned output. Journal write intent only after validating the backup.
-        expected.intent = true; saveJournal(receipt, journal);
+        const folder = path.dirname(file.path);
+        entry.createdFolder = !!file.plannedBefore && !lstatOrNull(folder);
+        entry.intent = true; saveJournal(receipt, journal);
+        // A new settings folder of a harness is private; the folders of this tool are for reading by everyone.
+        fs.mkdirSync(folder, { recursive: true, mode: file.plannedBefore ? 0o700 : 0o755 });
         try {
-          if (file.createOnly) writeFileAtomicCreateOnly(file.path, file.data, file.mode, { durable: true });
-          else writeFileAtomic(file.path, file.data, file.mode, { durable: true });
+          if (file.createOnly) writeFileAtomic(file.path, file.data, file.mode, { durable: true, exclusive: true, id });
+          else replaceUnchanged(file.path, file.data, file.mode, id, { hash: entry.beforeHash, mode: entry.beforeMode });
         } catch (e) {
-          if (!file.createOnly || e.code !== "EEXIST") throw e;
-          expected.intent = false; saveJournal(receipt, journal);
+          const taken = file.createOnly && e.code === "EEXIST";
+          if (!taken && !(e instanceof ChangedError)) throw e;
+          entry.intent = false; saveJournal(receipt, journal);
+          if (!taken) throw e;
           onPhase(`file-preserved-${index}`);
           continue;
         }
@@ -406,17 +634,34 @@ export function installPackage(src, env, { config = false, replaceConfig = false
       ensureLayout(conf.internalRoot);
       const d = detect(conf, env);
       if (d.mode === "external") ensureLayout(conf.externalCache);
+      else if (expected.mode === "external") notes.push(`the external drive is not used: ${d.reason}`);
       onPhase("layout-ready");
       saveJournal(receipt, { ...journal, status: "committed", completedAt: new Date().toISOString() });
-      return { ...plan, status: "committed", receipt, rollbackRecord: journal.rollbackRecord, mode: d.mode };
+      return { ...plan, status: "committed", receipt, rollbackRecord: journal.rollbackRecord, mode: d.mode, notes };
     } catch (e) {
       journal.error = e.message;
       // A failed or interrupted staging copy leaves only this private folder; remove it if it never became the release.
       try { if (lstatOrNull(stage)?.isDirectory()) fs.rmSync(stage, { recursive: true, force: true }); } catch { /* best effort */ }
-      try { restore(journal, dir, env); } catch (recovery) { journal.status = "recovery-required"; journal.recoveryError = recovery.message; saveJournal(receipt, journal); }
-      throw new Error(`${e.message}; transaction ${journal.status}, recovery bytes: ${dir}`);
+      throw new Error(undoFailedInstall(e.message, journal, dir, env));
     }
   });
+}
+
+// Puts the files back after a failed install and returns the message for the user: whether anything is left to do. The
+// disk may be full, so no write in here may hide the cause.
+function undoFailedInstall(cause, journal, dir, env) {
+  const receipt = path.join(dir, "receipt.json"), failed = `install failed: ${cause}. `;
+  let result;
+  try { result = restore(journal, dir, env); } catch (e) {
+    journal.status = "recovery-required"; journal.recoveryError = e.message;
+    try { saveJournal(receipt, journal); } catch { /* the last receipt that was saved still blocks the next install */ }
+    if (!lstatOrNull(receipt)) return `${failed}No active file was changed; nothing else to do`;
+    return `${failed}Restoring your previous files failed too: ${e.message}. Some active files may be the new ones. `
+      + `Repair the cause, then run ${recoverCommand(env, journal.id)}. Receipt: ${receipt}`;
+  }
+  const details = result.notes.length ? ` Details: ${result.notes.join("; ")}.` : "";
+  if (!result.conflicts.length) return `${failed}Your previous files are active again; nothing else to do.${details} Receipt: ${receipt}`;
+  return `${failed}Your previous files are active again, but some are ${unresolved(env, journal.id, result.conflicts)}.${details} Receipt: ${receipt}`;
 }
 
 // Installer locks. install.lock serialises installer runs and
@@ -436,14 +681,13 @@ function pidDead(pid) {
 const liveRefusal = (name, explicit) => name === INSTALL_GUARD ? "another recovery is active; retry later; no files changed"
   : explicit ? "installer may still be alive; refusing recovery" : "install lock busy; no files changed";
 const field = (v) => (v === undefined || v === null || v === "" ? "null" : String(v));
-const ownerFields = (o) => `harness ${field(o?.harness)} session ${field(o?.sessionId)} event ${field(o?.event)}`;
-const recoveryLine = (name, proof, o) => `${name}.lock ${proof}; owner pid ${field(o.pid)} token ${o.token} ${ownerFields(o)} acquiredAt ${field(o.acquiredAt)}`;
-// Interface 1, Logging: a run that still returns locked logs `install.lock busy: owner <live|exited|legacy|unreadable>
-// pid <p> harness <h> session <s> event <e>` for install.lock, or `install.lock busy: guard <live|legacy|unreadable>`
-// when install-recovery.lock blocks it. `owner` is the body of the file classified (null when unreadable).
+const recoveryLine = (name, proof, o) => `${name}.lock ${proof}; owner pid ${field(o.pid)} token ${o.token} acquiredAt ${field(o.acquiredAt)}`;
+// A run that still finds the lock held logs `install.lock busy: owner <live|exited|legacy|unreadable> pid <p>` for
+// install.lock, or `install.lock busy: guard <live|legacy|unreadable>` when install-recovery.lock blocks it. `owner` is
+// the body of the file classified (null when unreadable).
 function logBusy(env, name, cls, owner) {
   if (name === INSTALL_GUARD) installerLog(env, `${INSTALL_LOCK}.lock busy: guard ${cls === "exited" ? "live" : cls}`);
-  else installerLog(env, `${INSTALL_LOCK}.lock busy: owner ${cls} pid ${field(owner?.pid)} ${ownerFields(owner)}`);
+  else installerLog(env, `${INSTALL_LOCK}.lock busy: owner ${cls} pid ${field(owner?.pid)}`);
 }
 // Classifies a file this process holds no flock on (a separate probe; it unlinks nothing). A free format-2 file is
 // `exited`; a guard that is still in the way after its retry was lost to another recoverer and is reported `live`.
@@ -499,8 +743,8 @@ function recoverInstallerLock(env, name, { explicit }) {
       line = recoveryLine(name, "recovered explicitly (owner dead)", owner);
     }
     testStop("reclaim:before-unlink");
-    // The re-check reads the complete body through the held fd (the prefix unlinkHeld passes is ignored); it runs only
-    // while the path still names the probed inode, and records what it observed when it fails.
+    // The re-check reads the complete body through the held fd; it runs only while the path still names the probed
+    // inode, and records what it observed when it fails.
     let changed = null;
     const same = () => {
       let now;
@@ -532,7 +776,7 @@ const unsupportedError = (name, reason) => new Error(`${name}.lock unsupported: 
 function requireStateFs(env) {
   if (process.platform !== "darwin") return;
   const dir = stateDir(env);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
   const check = stateFsSupported(dir, env);
   if (!check.supported) throw unsupportedError(INSTALL_LOCK, check.reason);
 }
@@ -578,36 +822,59 @@ function removeStage(journal, env) {
   if (st?.isDirectory() && !st.isSymbolicLink()) fs.rmSync(stage, { recursive: true, force: true });
 }
 
+// The release that the transaction replaced, or null.
+function previousRelease(journal, dir, env) {
+  const entry = journal.files.find(({ path: file }) => file === ownedFiles(env).shim);
+  if (!entry?.beforeHash) return null;
+  try { return shimRelease(fs.readFileSync(unchangedEntry(entry) ? entry.path : path.join(dir, "files", String(entry.index)), "utf8")); }
+  catch { return null; /* restore() names a missing backup */ }
+}
+// What the release that is active again says about the present storage.conf. It may be older than some of the keys.
+function policyNotes(release, env) {
+  const conf = path.join(release, "lib", "conf.mjs");
+  if (!lstatOrNull(conf)) return [];
+  const script = "const { loadConf } = await import(process.argv[1]); process.stdout.write(JSON.stringify(loadConf(process.env).errors));";
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", script, pathToFileURL(conf).href], { env: cleanEnv(env), encoding: "utf8", timeout: CHILD_TIMEOUT });
+  let errors = [];
+  try { errors = JSON.parse(r.stdout); } catch { /* that release cannot be asked */ }
+  return errors.length ? [`release ${path.basename(release)} refuses your storage.conf (${errors.join("; ")}); until you correct that, it uses the internal disk only and cleans up nothing`] : [];
+}
+
 function recover(id, env, { acceptCurrent = false, rollback = false } = {}) {
   if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error("invalid transaction ID");
-  const dir = path.join(stateDir(env), "installations", id), file = path.join(dir, "receipt.json");
+  const dir = path.join(receiptsDir(env), id), file = path.join(dir, "receipt.json");
   const readJournal = () => {
-    const journal = readJsonOrNull(file);
-    if (!journal || journal.id !== id || (rollback ? journal.status !== "committed" : ["committed", "rolled-back", "recovered-preserving-conflicts"].includes(journal.status))) throw new Error(rollback ? "no committed transaction with that ID" : "no unfinished transaction with that ID");
-    return journal;
+    const found = readReceipt(dir), journal = found?.receipt;
+    if (found?.problem) throw new Error(damagedReceipt(found));
+    const resumable = rollback ? ["committed", "rolling-back"].includes(journal?.status) : !FINISHED.includes(journal?.status);
+    if (journal?.id === id && resumable) return journal;
+    if (journal?.id === id && !FINISHED.includes(journal.status))
+      throw new Error(`transaction ${id} is not finished (${journal.status}); run ${recoverCommand(env, id)}, with --accept-current to keep files that you have edited`);
+    throw new Error(rollback ? "no committed transaction with that ID" : "no unfinished transaction with that ID");
   };
   // Rolling back an install below a newer one would restore only the files that the newer one left alone.
   const refuseBelowLater = () => {
-    const root = path.dirname(dir);
-    const later = fs.readdirSync(root).filter((entry) => entry > id).sort().flatMap((entry) => {
-      const receiptFile = path.join(root, entry, "receipt.json");
-      if (!lstatOrNull(path.join(root, entry))?.isDirectory() || !lstatOrNull(receiptFile)?.isFile()) return [];
-      const receipt = readJsonOrNull(receiptFile);
-      return receipt?.id === entry && !["rolled-back", "recovered-preserving-conflicts"].includes(receipt.status) ? [receipt] : [];
-    }).at(-1);
-    if (later?.status === "committed") throw new Error(`a later install is still committed; roll back ${later.id} first; no files changed`);
-    if (later) throw new Error(`a later install is unfinished (${later.status}); recover ${later.id} first; no files changed`);
+    const later = receipts(env).filter((found) => found.id > id && !["rolled-back", "recovered-preserving-conflicts"].includes(found.receipt?.status)).at(-1);
+    if (later?.problem) throw new Error(`${damagedReceipt(later)}; no files changed`);
+    if (later?.receipt.status === "committed") throw new Error(`a later install is still committed; roll back ${later.id} first; no files changed`);
+    if (later) throw new Error(`a later install is unfinished (${later.receipt.status}); recover ${later.id} first; no files changed`);
   };
   readJournal();
+  refuseRoot();
   requireStateFs(env);
   recoverStrandedGuard(env, { explicit: true });
   return withInstallGuard(env, { explicit: true }, () => {
     recoverInstallerLock(env, INSTALL_LOCK, { explicit: true });
     const lock = installerLockPath(env, INSTALL_LOCK);
     const r = withLock(lock, () => {
-      const journal = readJournal();
+      const journal = readJournal(), previous = previousRelease(journal, dir, env);
       if (rollback) refuseBelowLater();
-      const result = restore(journal, dir, env, { acceptCurrent });
+      if (rollback && previous && !lstatOrNull(previous)?.isDirectory())
+        throw new Error(`the previous release is no longer there: ${previous}; no files changed. Put that folder back, or run the installer of that release to return to it`);
+      let result;
+      try { result = restore(journal, dir, env, { acceptCurrent }); }
+      catch (e) { throw new Error(`${e.message}. Some files may not be restored yet; repair the cause, then run ${recoverCommand(env, id)}`); }
+      if (previous && !result.conflicts.length) result.notes.push(...policyNotes(previous, env));
       try { removeStage(journal, env); } catch (e) { installerLog(env, `staging folder removal failed: ${e.message}`); }
       return result;
     });
@@ -616,14 +883,31 @@ function recover(id, env, { acceptCurrent = false, rollback = false } = {}) {
       const b = classifyHeld(lock); logBusy(env, INSTALL_LOCK, b.cls, b.owner);
       throw new Error("another installer started; retry recovery later");
     }
-    return { ...r.result, receipt: file };
+    return { ...r.result, id, receipt: file };
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// As root the files it writes would belong to root, and the user's harness could no longer change its own settings.
+function refuseRoot() {
+  if (process.geteuid?.() === 0) throw new Error("do not run this as root; run it again without sudo (nothing was changed)");
+}
+// Node resolves links in import.meta.url but not in argv, and HOME can lie below a link.
+function startedDirectly() {
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF); } catch { return false; }
+}
+if (startedDirectly()) {
+  const say = (line) => console.error(`install.sh: ${line}`);
   try {
-    const o = options(process.argv.slice(2));
-    if (o.help) console.log("usage: install.sh [--dry-run] [--config [--replace-config]] [--record-dir DIR] | --recover TRANSACTION_ID [--accept-current] | --rollback TRANSACTION_ID");
-    else console.log(JSON.stringify(o.rollback ? recover(o.rollback, process.env, { rollback: true }) : o.recover ? recover(o.recover, process.env, { acceptCurrent: o.acceptCurrent }) : installPackage(path.dirname(fileURLToPath(import.meta.url)), process.env, o), null, 2));
-  } catch (e) { console.error(`install.sh: ${e.message}`); process.exitCode = /unknown argument|requires --config|cannot be combined|needs a transaction|--record-dir needs|--accept-current requires/.test(e.message) ? 2 : 1; }
+    const o = options(process.argv.slice(2)), env = process.env;
+    if (o.help) console.log("usage: install.sh [--dry-run] [--config [--replace-config]] [--harness claude|codex]... [--record-dir DIR] | --recover TRANSACTION_ID [--accept-current] | --rollback TRANSACTION_ID");
+    else {
+      if (!o.rollback && !o.recover) refuseRoot();
+      const { id, ...result } = o.rollback ? recover(o.rollback, env, { rollback: true })
+        : o.recover ? recover(o.recover, env, { acceptCurrent: o.acceptCurrent }) : installPackage(path.dirname(SELF), env, o);
+      console.log(JSON.stringify(result, null, 2));
+      for (const note of result.notes) say(note);
+      // Half restored is not a success, whoever only looks at the exit code.
+      if (result.status === "recovery-required") { say(unresolved(env, id, result.conflicts)); process.exitCode = 1; }
+    }
+  } catch (e) { say(e.message); process.exitCode = e instanceof UsageError ? 2 : 1; }
 }

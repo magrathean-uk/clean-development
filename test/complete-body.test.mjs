@@ -1,5 +1,5 @@
-// Complete body: fsutil readHeldBody, the installer's body reads and
-// re-check, and withLock's owner release read the whole body through the held fd, never a 64 KiB prefix. Real
+// Complete body: readHeldBody, the installer's body reads and
+// re-check, and withLock's owner release read the whole body through the held fd, never only its beginning. Real
 // install.sh children run against a fixture HOME under CLEAN_DEV_TEST_DIR, from a fixture copy of the installer source.
 // Every child is spawned in its own process group, recorded at spawn, given a completion deadline and, on failure or
 // after its test, SIGKILLed with its group and awaited to close. Every pid this file signals is one it recorded.
@@ -83,7 +83,7 @@ function sourceCopy() {
   if (!base || !path.isAbsolute(base)) throw new Error("CLEAN_DEV_TEST_DIR must be absolute scratch");
   fs.mkdirSync(base, { recursive: true });
   const dir = path.join(fs.realpathSync(fs.mkdtempSync(path.join(base, "complete-body-src-"))), "clean-development");
-  for (const name of ["runtime", "machine", "scripts", "fragments"]) fs.cpSync(path.join(plugin, name), path.join(dir, name), { recursive: true });
+  for (const name of ["runtime", "machine", "fragments"]) fs.cpSync(path.join(plugin, name), path.join(dir, name), { recursive: true });
   for (const name of ["installer.mjs", "install-lock.mjs", "install.sh"]) fs.copyFileSync(path.join(plugin, name), path.join(dir, name));
   return (source = dir);
 }
@@ -127,10 +127,10 @@ function installed(f) {
   assert.ok(Object.keys(out).some((k) => k.endsWith(path.join("active", "bin", "cd-hook"))), "the hook shim is installed");
   return out;
 }
-const format2 = (token) => JSON.stringify({ lockFormat: 2, pid: deadPid(), token, bootId: null, bootTime: null, acquiredAt: new Date().toISOString(), harness: null, sessionId: null, event: null });
-const legacy = (token) => JSON.stringify({ pid: deadPid(), token, acquiredAt: new Date().toISOString(), bootId: null, bootTime: null });
+const format2 = (token) => JSON.stringify({ lockFormat: 2, pid: deadPid(), token, acquiredAt: new Date().toISOString() });
+const legacy = (token) => JSON.stringify({ pid: deadPid(), token, acquiredAt: new Date().toISOString() });
 const busyLine = (which) => which === "guard" ? /^\S+ install\.lock busy: guard unreadable$/m
-  : /^\S+ install\.lock busy: owner unreadable pid null harness null session null event null$/m;
+  : /^\S+ install\.lock busy: owner unreadable pid null$/m;
 
 test("readHeldBody returns the complete text or null; it parses nothing", () => {
   const base = process.env.CLEAN_DEV_TEST_DIR;

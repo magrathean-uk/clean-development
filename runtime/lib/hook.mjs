@@ -1,23 +1,31 @@
 // SessionStart context only. Reads routing and free space without creating state or probing writes.
-import { homeDir, loadConf } from "./conf.mjs";
-import { detect, freeBytes } from "./storage.mjs";
-import { formatGiB } from "./format.mjs";
+import { context, freeBytes } from "./storage.mjs";
+import { formatGiB, visible } from "./format.mjs";
 import { checkLayout } from "./layout.mjs";
 import { laneSegment } from "./lanes.mjs";
 
+function policyNote(conf) {
+  if (!conf.valid) return "; storage.conf is invalid, external storage disabled: run clean-development report --check";
+  return conf.policyMissing ? "; storage.conf missing: defaults apply" : "";
+}
+
 // Cheap layout checks only (top-level entries, README drift, Git repositories two levels deep); never fails the line.
-function layoutNote(env) {
+function layoutNote(conf, env) {
+  if (!conf.valid) return "";
+  if (conf.layoutErrors.length) return "; layout: invalid, run clean-development layout --check";
   try {
     const n = checkLayout(env, { cheap: true }).findings.length;
     return n ? `; layout: ${n} finding${n === 1 ? "" : "s"}, run clean-development layout --check` : "";
   } catch { return ""; }
 }
 
-export function contextText(env = process.env, freeOf = freeBytes, cwd = process.cwd()) {
-  const conf = loadConf(env);
-  const decision = detect(conf, env, { probe: false, create: false });
-  const free = freeOf(decision.root) ?? freeOf(decision.mode === "internal" ? homeDir(env) : conf.mountPoint);
-  const policy = conf.valid ? "" : "; storage.conf problems: using internal defaults";
-  const layout = conf.valid ? layoutNote(env) : "";
-  return `clean-development: mode=${decision.mode}; root=${decision.root}; free=${formatGiB(free)}${policy}${layout}${laneSegment(cwd)}`.replace(/[\r\n]/g, " ");
+// Only the lanes need the working folder. It may have been deleted under an open session; process.cwd() throws then.
+function lanesNote(cwd) {
+  try { return laneSegment(cwd ?? process.cwd()); } catch { return ""; }
+}
+
+export function contextText(env = process.env, freeOf = freeBytes, cwd) {
+  const { conf, home, mode, root } = context(env);
+  const free = freeOf(root) ?? freeOf(mode === "internal" ? home : conf.mountPoint);
+  return `clean-development: mode=${mode}; root=${visible(root)}; free=${formatGiB(free)}${policyNote(conf)}${layoutNote(conf, env)}${lanesNote(cwd)}`;
 }

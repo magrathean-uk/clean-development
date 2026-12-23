@@ -25,37 +25,158 @@ export function readSmallFile(file, max = 65536) {
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* already closed */ } }
 }
 
-export function writeFileAtomic(p, data, mode = 0o600, { durable = false, exclusive = false } = {}) {
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.${randomUUID()}.tmp`;
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM"]);
+
+// Writes a private temporary file beside p and puts it in place in one step. exclusive: never replaces an existing p
+// (EEXIST). id: names the temporary file, `<p>.<id>.tmp`, so that a run that was killed can be tidied up later.
+// beforePublish(tmp) runs directly before the last step; when it throws, p is left as it was.
+export function writeFileAtomic(p, data, mode = 0o600, { durable = false, exclusive = false, id = randomUUID(), beforePublish } = {}) {
+  const dir = path.dirname(p), tmp = `${p}.${id}.tmp`;
+  fs.mkdirSync(dir, { recursive: true });
   try {
     fs.writeFileSync(tmp, data, { mode, flag: "wx" });
     fs.chmodSync(tmp, mode);
-    if (durable) {
-      const fd = fs.openSync(tmp, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    }
-    if (exclusive) fs.linkSync(tmp, p);
-    else fs.renameSync(tmp, p);
-    if (durable) syncDirectory(path.dirname(p));
+    if (durable) syncFile(tmp);
+    beforePublish?.(tmp);
+    if (exclusive) {
+      try { fs.linkSync(tmp, p); } catch (e) {
+        if (!NO_HARD_LINKS.has(e.code)) throw e;
+        createFile(p, data, mode, durable);
+      }
+      if (durable) syncDirectory(dir);
+      fs.unlinkSync(tmp);
+    } else fs.renameSync(tmp, p);
+    if (durable) syncDirectory(dir);
   } finally { try { fs.unlinkSync(tmp); } catch { /* promoted or never created */ } }
 }
+
+// For a drive without hard links, such as exFAT: still never replaces an existing file, and removes its own when the
+// write fails.
+function createFile(p, data, mode, durable) {
+  const fd = fs.openSync(p, "wx", mode);
+  let written = false;
+  try {
+    fs.writeFileSync(fd, data);
+    if (durable) fs.fsyncSync(fd);
+    written = true;
+  } finally {
+    fs.closeSync(fd);
+    if (!written) try { fs.unlinkSync(p); } catch { /* already gone */ }
+  }
+}
+
+function syncFile(p) { const fd = fs.openSync(p, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
 
 export function syncDirectory(dir) {
   const fd = fs.openSync(dir, "r");
   try { fs.fsyncSync(fd); } catch (e) { if (!["EINVAL", "ENOTSUP"].includes(e.code)) throw e; } finally { fs.closeSync(fd); }
 }
 
-export function children(dir, limit = 5000, { requireComplete = false } = {}) {
-  try {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    if (requireComplete && entries.length > limit) throw new Error(`inspection limit exceeded: ${dir}`);
-    return entries.slice(0, limit);
-  } catch (e) { if (e.code === "ENOENT" || e.code === "ENOTDIR") return []; throw e; }
+export function children(dir, limit = 5000) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }).slice(0, limit); }
+  catch (e) { if (e.code === "ENOENT" || e.code === "ENOTDIR") return []; throw e; }
 }
 
 export function strictlyBelow(parent, child) {
   const rel = path.relative(parent, child);
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+export const inside = (root, item) => item === root || item.startsWith(root === path.sep ? root : root + path.sep);
+
+// The path without links, in the spelling the volume stores. The missing end of a path is kept, so a missing leaf under
+// a redirected cache is still judged by where it would be, and a link whose target is missing counts as that target.
+export function realPath(item, hops = 40) {
+  const absolute = path.resolve(item);
+  try { return fs.realpathSync.native(absolute); } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+    const parent = path.dirname(absolute);
+    if (parent === absolute) throw e;
+    if (lstatOrNull(absolute)?.isSymbolicLink()) {
+      if (hops <= 0) throw Object.assign(new Error(`too many links: ${absolute}`), { code: "ELOOP" });
+      return realPath(path.resolve(realPath(parent, hops - 1), fs.readlinkSync(absolute)), hops - 1);
+    }
+    return path.join(realPath(parent, hops), path.basename(absolute));
+  }
+}
+
+// partial: what the walk had counted when it stopped, a lower bound.
+export class BudgetError extends Error {
+  constructor(reason, partial = null) { super(`over budget: ${reason}`); this.reason = reason; this.partial = partial; }
+}
+
+function directoryNames(item, deadline) {
+  const dir = fs.opendirSync(item);
+  const names = [];
+  try {
+    while (performance.now() < deadline) {
+      const entry = dir.readSync();
+      if (entry === null) return names;
+      names.push(entry.name);
+    }
+    throw new BudgetError("time");
+  } finally { dir.closeSync(); }
+}
+
+// A .git file that registers a linked worktree of some repository (a submodule's points to .../modules/...).
+function linkedWorktreeFile(p) {
+  const target = /^gitdir:\s*(.+?)\s*$/m.exec(readSmallFile(p, 4096).text ?? "")?.[1];
+  return !!target && /(?:^|\/)worktrees\/[^/]+\/?$/.test(target);
+}
+
+// Adds up a tree without following links. Returns bytes (the sum of file lengths), allocated (the space the files take,
+// a hard-linked file once), count and newest (the latest mtime or ctime). Options:
+//   marker      also return `marked`: whether an entry below item has that name.
+//   ignored     name predicate: matching entries below item are not read; `ignored` is the first such name, or null.
+//   worktrees   "all" or "below" (not item itself): return `worktree`, the folder of the first linked worktree, or null.
+//   newerThan   stop at the first entry changed after this time and add `recent: true`; the totals are then partial.
+//   maxEntries, deadline, boundDirectoryReads   limits; passing one throws BudgetError with the totals so far.
+//   lenient     skip entries below item that have vanished or stopped being folders, and count those that access rules
+//               forbid reading in `unreadable`. Every other error, and any error on item itself, still throws.
+export function walk(item, { marker, ignored, worktrees, newerThan = Infinity, maxEntries = Infinity, deadline = Infinity,
+  boundDirectoryReads = false, lenient = false } = {}) {
+  let bytes = 0, allocated = 0, count = 0, newest = 0, marked = false, hidden = null, worktree = null, unreadable = 0, recent = false;
+  const linked = new Set();
+  const over = (reason) => new BudgetError(reason, { bytes, allocated, count, newest });
+  function tolerate(p, e) {
+    if (!lenient || p === item || !["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(e.code)) throw e;
+    if (e.code === "EACCES" || e.code === "EPERM") unreadable++;
+  }
+  function visit(p) {
+    if (recent) return;
+    if (boundDirectoryReads && performance.now() >= deadline) throw over("time");
+    let stat;
+    try { stat = fs.lstatSync(p); } catch (e) { tolerate(p, e); return; }
+    const name = path.basename(p);
+    if (marker && name === marker) marked = true;
+    count++;
+    // Sample the clock during traversal; report also bounds directory enumeration.
+    if (count > maxEntries) throw over("entries");
+    if ((count & 15) === 0 && performance.now() > deadline) throw over("time");
+    newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs);
+    if (newest > newerThan) { recent = true; return; }
+    if (stat.nlink > 1 && !stat.isDirectory()) {
+      const file = `${stat.dev}:${stat.ino}`;
+      if (!linked.has(file)) { linked.add(file); allocated += stat.blocks * 512; }
+    } else allocated += stat.blocks * 512;
+    if (stat.isDirectory()) {
+      // Close the directory before descending so deep trees don't consume one descriptor per level.
+      let names;
+      try { names = boundDirectoryReads ? directoryNames(p, deadline) : fs.readdirSync(p).sort(); }
+      catch (e) { if (e instanceof BudgetError) throw over(e.reason); tolerate(p, e); return; }
+      for (const entry of names) {
+        if (ignored?.(entry)) { hidden ??= entry; continue; }
+        visit(path.join(p, entry));
+      }
+    } else {
+      bytes += stat.size;
+      if (worktrees && !worktree && name === ".git" && stat.isFile() && (worktrees === "all" || path.dirname(p) !== item) && linkedWorktreeFile(p))
+        worktree = path.dirname(p);
+    }
+  }
+  visit(item);
+  return { bytes, allocated, count, newest, ...(marker && { marked }), ...(ignored && { ignored: hidden }),
+    ...(worktrees && { worktree }), ...(lenient && { unreadable }), ...(recent && { recent }) };
 }
 
 // An independently trusted directory anchor must not itself be a link. Neither may any managed

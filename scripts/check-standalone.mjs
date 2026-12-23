@@ -1,80 +1,85 @@
 #!/usr/bin/env node
-// Guard: the package documents must read correctly in the public repository on their own.
-// Usage: node scripts/check-standalone.mjs [package-root]
-// Checks README.md, AGENTS.md, CONTRIBUTING.md, CONTRACT.md and docs/**/*.md under the package root for monorepo-only forms, and
-// runtime/**/*.mjs, installer.mjs and install.sh for the code forms: the strings they print must name neither the
-// monorepo's repair script nor a person.
-// Inside a containing monorepo (the package root is the clean-development/ directory of a checkout that has its own
-// README.md) it also checks the root README.md and bootstrap/restore-kit/RESTORE-DEV-ENV.md for the mirror claim, and
-// the package documents for the name in the monorepo's .claude-plugin/marketplace.json, which is private there.
-import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
-import { dirname, join, resolve, relative, basename } from "node:path";
+// Guard: what this package ships must read correctly in the public repository on its own.
+// Usage: node scripts/check-standalone.mjs [package-root] [--containing-repository [FILE...]]
+// Checks every tracked text file line by line, except this script and test/, which hold the forms on purpose. Without Git
+// it checks every file. With --containing-repository, for a repository that holds this package in a folder, it also looks
+// for the name in that repository's marketplace manifest, and checks the named files there (default README.md) for the
+// mirror claim.
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const pkg = resolve(process.argv[2] || join(here, ".."));
-const top = dirname(pkg);
-const inMonorepo = basename(pkg) === "clean-development" && existsSync(join(top, "README.md"));
-
-// The containing marketplace's name, when this runs inside a monorepo that has one; the package never spells it.
-function privateName() {
-  const manifest = join(top, ".claude-plugin", "marketplace.json");
-  if (!inMonorepo || !existsSync(manifest)) return null;
-  const name = JSON.parse(readFileSync(manifest, "utf8")).name;
-  return typeof name === "string" && name.trim() ? name.trim() : null;
+const self = fileURLToPath(import.meta.url), args = process.argv.slice(2), flag = args.indexOf("--containing-repository");
+const named = flag < 0 ? args : args.slice(0, flag), containing = flag >= 0;
+if (named.length > 1 || args.some((arg, i) => arg.startsWith("--") && i !== flag)) {
+  console.error("usage: check-standalone.mjs [package-root] [--containing-repository [FILE...]]");
+  process.exit(2);
 }
-const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const pkg = resolve(named[0] ?? join(dirname(self), "..")), top = dirname(pkg);
+const REQUIRED = ["README.md", "AGENTS.md", "CONTRIBUTING.md", "CONTRACT.md"];
 
-// Each form: name, pattern, hint. Lines are checked one by one, fenced code included.
+const MIRROR = ["mirror-claim", /mirrored\s+(?:to|from|with)\b/i, "the public repository is not a mirror; changes reach it by pull request"];
+// Each form: name, pattern, hint.
 const FORMS = [
-  ["source-path", /~\/dev\/source/, "personal ~/dev/source path"],
+  // The folder itself is a rule of cleanup; a name below it is somebody's checkout.
+  ["source-path", /~\/dev\/source\/[\w.-]/, "path of a personal checkout"],
   // A package-prefixed path: preceded by a backtick, space, bracket or pipe, not by a path character.
   ["package-prefix", /(?<![\w~./-])clean-development\/(?=[\w.<])/, "path with a clean-development/ prefix; paths are relative to the package root"],
-  ["marketplace-manifest", /marketplace\.json/, "the marketplace manifests belong to the containing monorepo, not this package"],
+  ["marketplace-manifest", /marketplace\.json/, "this package has no marketplace manifest"],
   // A backticked path starting with bin/: the package has runtime/bin/ and no bin/ directory.
-  ["root-bin-path", /`bin\/[^`\s]*`/, "bin/ exists only at the monorepo root; the package has runtime/bin/"],
-  ["mirror-claim", /mirrored\s+(?:to|from|with)\b/i, "the public repository is not a mirror; state monorepo to public by pull request"],
+  ["root-bin-path", /`bin\/[^`\s]*`/, "the package has runtime/bin/ and no bin/"],
+  MIRROR,
+  ["person", / by G\)|\bby G,/, "a person's initial; name the role"],
+  ["private-tool", /hostman|win-run|monorepo installer/i, "a tool that readers cannot get; use a neutral example"]
 ];
-const name = privateName();
-if (name) FORMS.unshift(["private-marketplace", new RegExp(escape(name)), "private marketplace or repository name"]);
-// Code forms, for the runtime and the installer: their strings and comments ship in the package.
-const CODE_FORMS = [
-  ["private-name", / by G\)|\bby G,/, "a private name; the package names no person"],
+// Lines that a form matches for a good reason: file, form, a text that the line holds.
+const EXCEPTIONS = [
+  // The key under which a containing repository lists the optional Colima script.
+  ["installer.mjs", "package-prefix", '["clean-development/machine/colima", "colima"]']
 ];
 
-function walk(dir, ext = ".md", out = []) {
-  for (const name of readdirSync(dir).sort()) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, ext, out);
-    else if (name.endsWith(ext)) out.push(p);
-  }
-  return out;
+if (containing) {
+  const manifest = join(top, ".claude-plugin", "marketplace.json");
+  const name = existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")).name : null;
+  if (typeof name === "string" && name.trim()) FORMS.unshift(["private-marketplace",
+    new RegExp(name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "name of the containing repository or its marketplace"]);
 }
 
+function everyFile(dir) {
+  return readdirSync(dir, { withFileTypes: true }).filter((entry) => ![".git", "node_modules"].includes(entry.name))
+    .flatMap((entry) => entry.isDirectory() ? everyFile(join(dir, entry.name)) : entry.isFile() ? [join(dir, entry.name)] : []);
+}
+function packageFiles() {
+  // Without the caller's GIT_ variables, which would name another repository.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const git = spawnSync("git", ["-C", pkg, "ls-files", "-z"], { env, encoding: "utf8" });
+  const tracked = git.status === 0 ? git.stdout.split("\0").filter(Boolean).map((file) => join(pkg, file)) : [];
+  // Nothing tracked: the package is only unpacked, perhaps inside another repository.
+  return tracked.length ? tracked.filter(existsSync) : everyFile(pkg);
+}
+
+const problems = REQUIRED.filter((file) => !existsSync(join(pkg, file))).map((file) => `${file}: missing`);
 function scan(file, forms, base) {
-  const problems = [];
-  readFileSync(file, "utf8").split("\n").forEach((line, i) => {
-    for (const [name, re, hint] of forms) if (re.test(line)) problems.push(`${relative(base, file)}:${i + 1}: ${name}: ${hint}`);
+  const text = readFileSync(file, "utf8"), shown = relative(base, file);
+  if (text.includes("\0")) return false;
+  text.split("\n").forEach((line, i) => {
+    for (const [name, form, hint] of forms)
+      if (form.test(line) && !EXCEPTIONS.some(([where, which, part]) => where === shown && which === name && line.includes(part)))
+        problems.push(`${shown}:${i + 1}: ${name}: ${hint}`);
   });
-  return problems;
+  return true;
 }
-
-const files = ["README.md", "AGENTS.md", "CONTRIBUTING.md", "CONTRACT.md"].map((f) => join(pkg, f)).filter(existsSync);
-if (existsSync(join(pkg, "docs"))) files.push(...walk(join(pkg, "docs")));
-const problems = files.flatMap((f) => scan(f, FORMS, pkg));
-const code = ["installer.mjs", "install.sh"].map((f) => join(pkg, f)).filter(existsSync);
-if (existsSync(join(pkg, "runtime"))) code.push(...walk(join(pkg, "runtime"), ".mjs"));
-problems.push(...code.flatMap((f) => scan(f, CODE_FORMS, pkg)));
-
-if (inMonorepo) {
-  const mirror = FORMS.filter(([name]) => name === "mirror-claim");
-  for (const f of ["README.md", "bootstrap/restore-kit/RESTORE-DEV-ENV.md"].map((x) => join(top, x)).filter(existsSync)) {
-    problems.push(...scan(f, mirror, top));
-  }
+const count = packageFiles().filter((file) => {
+  const path = relative(pkg, file);
+  return path !== join("scripts", "check-standalone.mjs") && !path.startsWith(join("test", "/")) && scan(file, FORMS, pkg);
+}).length;
+if (containing) for (const file of args.length > flag + 1 ? args.slice(flag + 1) : ["README.md"]) {
+  if (existsSync(join(top, file))) scan(join(top, file), [MIRROR], top); else problems.push(`${file}: missing in the containing repository`);
 }
 
 if (problems.length) {
   console.error(`check-standalone: ${problems.length} problem(s)\n${problems.join("\n")}`);
   process.exit(1);
 }
-console.log(`check-standalone: ok (${files.length} package documents, ${code.length} code files)`);
+console.log(`check-standalone: ok (${count} files)`);

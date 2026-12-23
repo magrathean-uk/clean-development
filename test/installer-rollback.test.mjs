@@ -1,16 +1,19 @@
-// Rollback order, entries that an install leaves unchanged, and the cause of a refused link.
+// Rollback and recovery: their order, what they do with later edits, and what a person is told. Preview notes.
 import { test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { hookShimPath, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
 import { installPackage, restore, treeDigest } from "../installer.mjs";
-import { mk, plugin, sim } from "./helpers.mjs";
+import { mk, NO_MAINTENANCE, plugin, sim } from "./helpers.mjs";
 
 const test = (name, fn) => nodeTest(name, { skip: process.platform === "darwin" ? false : "Darwin-only: runs the real installer (kernel flock)" }, fn);
-const rollback = (s, id) => spawnSync(process.execPath, [path.join(plugin, "installer.mjs"), "--rollback", id], {
+const installer = (s, ...args) => spawnSync(process.execPath, [path.join(plugin, "installer.mjs"), ...args], {
   cwd: s.root, env: s.env, encoding: "utf8", timeout: 30000 });
+const rollback = (s, id) => installer(s, "--rollback", id);
 const receiptId = (installed) => JSON.parse(fs.readFileSync(installed.receipt, "utf8")).id;
 
 test("rollback refuses an install below a later committed one and accepts them in reverse order", () => {
@@ -50,7 +53,10 @@ test("an install made after the clock was set back still counts as the later one
   assert.ok(second > first, `${second} sorts after ${first}`);
 });
 
-// restore() itself needs no lock, so this part runs on every platform.
+// restore() itself needs no lock, so these parts run on every platform.
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+const entry = (file, index, before, after) => ({ path: file, index, intent: true, beforeHash: before === null ? null : sha(before),
+  beforeMode: before === null ? null : 0o600, afterHash: sha(after), afterMode: 0o600 });
 for (const [name, spoil, reason] of [
   ["a missing backup", (dir) => fs.rmSync(path.join(dir, "files"), { recursive: true }), /the backup of .*settings\.json is missing or damaged/],
   ["a damaged backup", (dir) => fs.writeFileSync(path.join(dir, "files", "0"), "other"), /the backup of .*settings\.json is missing or damaged/],
@@ -60,21 +66,73 @@ for (const [name, spoil, reason] of [
     fs.symlinkSync(`${folder}-moved`, folder);
   }, /unsafe recovery target: .*settings\.json \(.*\.claude is a symbolic link/]
 ]) nodeTest(`recovery after ${name} names the cause, restores the rest and can be finished`, () => {
-  const s = sim({ mounted: false }), dir = path.join(s.root, "receipt"), sha = (text) => createHash("sha256").update(text).digest("hex");
+  const s = sim({ mounted: false }), dir = path.join(s.root, "receipt");
   const settings = mk(path.join(s.home, ".claude/settings.json"), "after"), envFile = mk(path.join(s.home, "dev/machine/env.zsh"), "after");
   for (const file of [settings, envFile]) fs.chmodSync(file, 0o600);
   mk(path.join(dir, "files", "0"), "before");
-  const entry = (file, index, before) => ({ path: file, index, intent: true, beforeHash: before && sha(before), beforeMode: before && 0o600, afterHash: sha("after"), afterMode: 0o600 });
   // The entries are restored from the last to the first, so the unusable one comes before the good one.
-  const journal = { id: "receipt", status: "activating", files: [entry(envFile, 1, null), entry(settings, 0, "before")] };
+  const journal = { id: "receipt", status: "activating", files: [entry(envFile, 1, null, "after"), entry(settings, 0, "before", "after")] };
   spoil(dir, settings);
-  assert.throws(() => restore(journal, dir, s.env), (error) => reason.test(error.message) && error.message.includes("--recover receipt"));
+  const first = restore(journal, dir, s.env);
+  assert.equal(first.status, "recovery-required");
+  assert.equal(first.notes.length, 1); assert.match(first.notes[0], reason);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, "receipt.json"), "utf8"));
   assert.equal(saved.status, "recovery-required");
   assert.deepEqual(saved.conflicts, [settings]);
   assert.equal(fs.existsSync(envFile), false, "the other file is restored");
-  assert.deepEqual(restore(saved, dir, s.env, { acceptCurrent: true }), { status: "recovered-preserving-conflicts", conflicts: [], preserved: [settings] });
+  assert.deepEqual(restore(saved, dir, s.env, { acceptCurrent: true }), { status: "recovered-preserving-conflicts", conflicts: [], preserved: [settings], notes: [] });
   assert.equal(fs.readFileSync(settings, "utf8"), "after", "the file that cannot be restored stays as it is");
+});
+
+nodeTest("recovery checks every path of a receipt before it changes the first file", () => {
+  const s = sim({ mounted: false }), dir = path.join(s.root, "receipt"), other = mk(path.join(s.home, "notes.txt"), "after");
+  const envFile = mk(path.join(s.home, "dev/machine/env.zsh"), "after");
+  assert.throws(() => restore({ id: "receipt", status: "activating", files: [entry(other, 0, null, "after"), entry(envFile, 1, null, "after")] }, dir, s.env),
+    /unsafe recovery target: .*notes\.txt/);
+  assert.equal(fs.existsSync(envFile), true);
+});
+
+// A committed first install, as its receipt describes it, whose user has edited two files since.
+function editedInstall(edit) {
+  const s = sim({ mounted: false }), dir = path.join(s.root, "receipt");
+  const other = { matcher: "startup", hooks: [{ type: "command", command: "other-tool" }] };
+  const managed = JSON.parse(fs.readFileSync(path.join(plugin, "fragments/claude-hooks.json"), "utf8")).hooks.SessionStart[0];
+  const settings = (hooks, rest = {}) => `${JSON.stringify({ model: "old", ...rest, hooks }, null, 4)}\n`;
+  const before = settings({ SessionStart: [other] }), after = settings({ SessionStart: [other, managed] });
+  const settingsFile = path.join(s.home, ".claude/settings.json"), shim = hookShimPath(s.env);
+  for (const [file, text] of [[shim, "shim"], [s.config, "sample"], [settingsFile, after]]) { mk(file, text); fs.chmodSync(file, 0o600); }
+  mk(path.join(dir, "files", "2"), before);
+  const journal = { id: "receipt", status: "committed", completedAt: "then", files: [entry(shim, 0, null, "shim"), entry(s.config, 1, null, "sample"), entry(settingsFile, 2, before, after)] };
+  fs.writeFileSync(s.config, "sample, edited");
+  const edited = edit(settings({ SessionStart: [other, managed] }, { model: "new", permissions: { deny: ["Read(caf\u00e9)"] } }));
+  fs.writeFileSync(settingsFile, edited);
+  return { s, dir, journal, settingsFile, shim, edited, cleaned: settings({ SessionStart: [other] }, { model: "new", permissions: { deny: ["Read(caf\u00e9)"] } }) };
+}
+nodeTest("rollback takes only its own hook out of edited settings and leaves an edited storage.conf", (t) => {
+  const { s, dir, journal, settingsFile, shim, cleaned } = editedInstall((text) => text), unlink = fs.unlinkSync, seen = [];
+  t.mock.method(fs, "unlinkSync", (file) => { if (file === shim) seen.push(JSON.parse(fs.readFileSync(path.join(dir, "receipt.json"), "utf8")).status); return unlink(file); });
+  const result = restore(journal, dir, s.env);
+  assert.equal(result.status, "rolled-back");
+  assert.deepEqual(result.conflicts, []); assert.deepEqual(result.preserved, [s.config]);
+  assert.equal(result.notes.length, 2);
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), cleaned, "the rest of the file and its indentation are kept");
+  assert.equal(fs.statSync(settingsFile).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(s.config, "utf8"), "sample, edited");
+  assert.equal(fs.existsSync(shim), false);
+  assert.deepEqual(seen, ["rolling-back"], "a rollback that is cut off leaves an unfinished receipt");
+});
+nodeTest("rollback keeps the hook shim while settings that it cannot clean still call it", () => {
+  const { s, dir, journal, settingsFile, shim, edited } = editedInstall((text) => text.replace("session-start claude", "session-start claude --custom"));
+  const result = restore(journal, dir, s.env);
+  assert.equal(result.status, "recovery-required");
+  assert.deepEqual(result.conflicts, [settingsFile]);
+  assert.equal(fs.readFileSync(settingsFile, "utf8"), edited);
+  assert.equal(fs.readFileSync(shim, "utf8"), "shim");
+  assert.ok(result.notes.some((note) => note.startsWith(`${shim} stays`)), result.notes.join("\n"));
+  // Once the user has taken the entry out, the same recovery finishes and removes the shim.
+  fs.writeFileSync(settingsFile, "{}\n");
+  assert.equal(restore(journal, dir, s.env).status, "rolled-back");
+  assert.equal(fs.existsSync(shim), false);
 });
 
 test("an install whose backups are gone can be ended and the one below it rolled back", () => {
@@ -135,4 +193,249 @@ test("installer names the symbolic link that makes it refuse a target", () => {
     assert.equal(fs.readFileSync(settings, "utf8"), '{"model":"kept"}\n');
     assert.equal(fs.existsSync(path.join(s.home, "dev/machine/bin")), false, "nothing is installed");
   }
+});
+
+// A preview takes no lock, so it runs on every platform. These homes have no harness folder unless a test makes one.
+const receiptOf = (s, id) => path.join(s.home, "dev/machine/state/clean-development/installations", id, "receipt.json");
+nodeTest("a preview names the unfinished transaction, or the receipt that nobody can read, before the install refuses", () => {
+  const s = sim({ mounted: false }), preview = () => installPackage(plugin, s.env, { dryRun: true });
+  fs.mkdirSync(path.dirname(receiptOf(s, "0-killed-before-its-first-write")), { recursive: true });
+  mk(receiptOf(s, "1-done"), JSON.stringify({ id: "1-done", status: "committed", files: [] }));
+  assert.equal(preview().pending, null);
+  mk(receiptOf(s, "2-open"), JSON.stringify({ id: "2-open", status: "rolling-back", files: [] }));
+  const open = preview();
+  assert.equal(open.pending.id, "2-open"); assert.equal(open.pending.status, "rolling-back");
+  assert.ok(open.pending.recover.endsWith("--recover 2-open")); assert.ok(open.notes.some((note) => note.includes(open.pending.recover)));
+  for (const text of ['{"id": "1-done", "sta', "[]"]) {
+    mk(receiptOf(s, "1-done"), text);
+    const damaged = preview();
+    assert.equal(damaged.pending.status, "unreadable");
+    assert.ok(damaged.notes.some((note) => note.includes(`cannot read the install receipt ${receiptOf(s, "1-done")}`)), damaged.notes.join("\n"));
+    const recovery = installer(s, "--recover", "1-done");
+    assert.equal(recovery.status, 1); assert.match(recovery.stderr, /cannot read the install receipt/);
+  }
+});
+
+nodeTest("a preview plans hooks only for a harness that has a settings folder", () => {
+  const s = sim({ mounted: false }), hooks = [".claude/settings.json", ".codex/hooks.json"].map((name) => path.join(s.home, name));
+  const plain = installPackage(plugin, s.env, { dryRun: true });
+  assert.deepEqual(plain.files.filter((file) => hooks.includes(file)), []);
+  for (const harness of ["claude", "codex"]) assert.ok(plain.notes.some((note) => note.includes(`--harness ${harness}`)), plain.notes.join("\n"));
+  const chosen = installPackage(plugin, s.env, { dryRun: true, harnesses: ["codex"] });
+  assert.deepEqual(chosen.files.filter((file) => hooks.includes(file)), [hooks[1]]);
+  assert.ok(chosen.notes.some((note) => note.includes("/hooks in Codex")), chosen.notes.join("\n"));
+  const elsewhere = path.join(s.root, "codex home"), moved = installPackage(plugin, { ...s.env, CODEX_HOME: elsewhere }, { dryRun: true });
+  assert.ok(moved.notes.some((note) => note.startsWith(`CODEX_HOME is ${elsewhere}`) && note.endsWith(` '${path.join(elsewhere, "hooks.json")}'`)), moved.notes.join("\n"));
+  assert.equal(installPackage(plugin, { ...s.env, CODEX_HOME: path.join(s.home, ".codex") }, { dryRun: true }).notes.some((note) => note.startsWith("CODEX_HOME")), false);
+});
+
+nodeTest("a preview says which local changes it replaces and when env.zsh stays behind", () => {
+  const s = sim({ mounted: false }), envFile = path.join(s.home, "dev/machine/env.zsh"), launcher = path.join(s.home, "dev/machine/bin/clean-development");
+  const notes = (options) => installPackage(plugin, s.env, { dryRun: true, ...options }).notes.filter((note) => !note.includes("--harness"));
+  mk(envFile, "# from an earlier release\n"); mk(launcher, "my own script\n");
+  mk(receiptOf(s, "1-done"), JSON.stringify({ id: "1-done", status: "committed", files: [{ path: envFile, afterHash: sha("# from an earlier release\n") }] }));
+  assert.deepEqual(notes({}).map((note) => note.split(";")[0]), [`${envFile} differs from the one in release ${VERSION}`, `replaces local changes: ${launcher}`]);
+  assert.deepEqual(notes({ config: true }).map((note) => note.split(";")[0]), [`replaces local changes: ${launcher}`], "what an install wrote is no local change");
+  fs.appendFileSync(envFile, "export MINE=1\n");
+  assert.ok(notes({ config: true }).some((note) => note.startsWith(`replaces local changes: ${envFile};`)));
+});
+
+test("a rollback never gives a user's own hook the Codex state of another one, and never changes other values", () => {
+  const own = { hooks: [{ type: "command", command: "my-own-hook" }] }, read = (file) => fs.readFileSync(file, "utf8");
+  const edited = (relative, change, before = "{}\n") => {
+    const s = sim({ mounted: false }), file = mk(path.join(s.home, relative), before), id = receiptId(installPackage(plugin, s.env));
+    fs.writeFileSync(file, change(read(file)));
+    return { s, file, id, text: read(file) };
+  };
+  const addHook = (text) => { const doc = JSON.parse(text); doc.hooks.SessionStart.push(own); return JSON.stringify(doc, null, 2); };
+  // With a config.toml the positions may carry trust and switches, so the file stays and the shim with it.
+  const codex = edited(".codex/hooks.json", addHook);
+  mk(path.join(codex.s.home, ".codex/config.toml"), "# positions matter\n");
+  let run = rollback(codex.s, codex.id);
+  assert.equal(run.status, 1, run.stdout);
+  assert.equal(JSON.parse(run.stdout).status, "recovery-required");
+  assert.equal(read(codex.file), codex.text);
+  assert.ok(fs.existsSync(hookShimPath(codex.s.env)));
+  // Claude Code has no such state, so only the managed hook goes.
+  const claude = edited(".claude/settings.json", addHook);
+  run = rollback(claude.s, claude.id);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(read(claude.file)).hooks.SessionStart, [own]);
+  // A number that JavaScript cannot hold exactly would come back changed.
+  const number = edited(".claude/settings.json", (text) => text.replace(/^\{/, '{\n  "theme": "dark",'), '{"id": 12345678901234567890}\n');
+  run = rollback(number.s, number.id);
+  assert.equal(run.status, 1, run.stdout);
+  assert.equal(read(number.file), number.text);
+});
+
+test("the shim stays while the settings in CLAUDE_CONFIG_DIR still call it", () => {
+  const s = sim({ mounted: false }), folder = path.join(s.home, ".claude-work"), settings = path.join(folder, "settings.json");
+  mk(path.join(s.home, ".claude/settings.json"), "{}\n");
+  s.env = { ...s.env, CLAUDE_CONFIG_DIR: folder };
+  const id = receiptId(installPackage(plugin, s.env));
+  mk(settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: '"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" session-start claude' }] }] } }));
+  const run = rollback(s, id), result = JSON.parse(run.stdout);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(result.preserved, [hookShimPath(s.env)]);
+  assert.ok(result.notes.some((note) => note.includes(settings)), result.notes.join("\n"));
+  assert.equal(spawnSync("/bin/sh", [hookShimPath(s.env), "session-start", "claude"], { env: s.env }).status, 0);
+});
+
+nodeTest("the preflight refuses a release whose modules do not fit together", () => {
+  const s = sim({ mounted: false }), src = path.join(s.root, "package");
+  for (const name of ["runtime", "machine", "fragments", "installer.mjs", "install-lock.mjs"]) fs.cpSync(path.join(plugin, name), path.join(src, name), { recursive: true });
+  const file = path.join(src, "runtime/lib/release.mjs");
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("export function treeDigest", "export function renamedDigest"));
+  fs.appendFileSync(path.join(src, "runtime/lib/format.mjs"), 'import { treeDigest } from "./release.mjs";\n');
+  assert.throws(() => installPackage(src, s.env, { dryRun: true }), /preflight .*treeDigest/s);
+});
+
+test("a rollback that is cut off blocks the next install and can be finished", () => {
+  const s = sim({ mounted: false }), id = receiptId(installPackage(plugin, s.env)), wrapper = path.join(s.home, "dev/machine/bin/clean-development");
+  const kill = mk(path.join(s.root, "kill.mjs"), `import fs from "node:fs"; const real = fs.unlinkSync;
+    fs.unlinkSync = (file) => { if (file === ${JSON.stringify(wrapper)}) process.exit(71); return real(file); };`);
+  const cut = spawnSync(process.execPath, ["--import", pathToFileURL(kill).href, path.join(plugin, "installer.mjs"), "--rollback", id], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 30000 });
+  assert.equal(cut.status, 71, cut.stderr);
+  assert.throws(() => installPackage(plugin, s.env), /unfinished install transaction .* \(rolling-back\)/);
+  const resumed = rollback(s, id);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(JSON.parse(resumed.stdout).status, "rolled-back");
+  assert.equal(fs.existsSync(wrapper), false);
+});
+
+test("a rollback that leaves a conflict fails, and the next try names the command that finishes it", () => {
+  const s = sim({ mounted: false }), id = receiptId(installPackage(plugin, s.env)), wrapper = path.join(s.home, "dev/machine/bin/clean-development");
+  fs.appendFileSync(wrapper, "# mine\n");
+  const first = rollback(s, id);
+  assert.equal(first.status, 1);
+  assert.deepEqual(JSON.parse(first.stdout).conflicts, [wrapper]);
+  assert.ok(first.stderr.includes(`not restored: ${wrapper}.`) && first.stderr.includes(`--recover ${id} --accept-current`), first.stderr);
+  const again = rollback(s, id);
+  assert.equal(again.status, 1); assert.ok(again.stderr.includes(`--recover ${id}`), again.stderr);
+  assert.equal(installer(s, "--recover", id, "--accept-current").status, 0);
+});
+
+test("an install that runs out of disk space says so, and recovery finishes later", (t) => {
+  const s = sim({ mounted: false }), wrapper = mk(path.join(s.home, "dev/machine/bin/clean-development"), "old\n");
+  let full = false;
+  const write = fs.writeFileSync;
+  t.mock.method(fs, "writeFileSync", (...args) => { if (full) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); return write(...args); });
+  let message;
+  assert.throws(() => installPackage(plugin, s.env, { onPhase: (phase) => { if (phase === "file-1") { full = true; throw new Error("the first cause"); } } }), (error) => { message = error.message; return true; });
+  full = false;
+  assert.match(message, /^install failed: the first cause\. Restoring your previous files failed too: ENOSPC/);
+  const [, id] = /--recover (\S+)\. Receipt: /.exec(message);
+  assert.notEqual(fs.readFileSync(wrapper, "utf8"), "old\n");
+  const recovered = installer(s, "--recover", id);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(fs.readFileSync(wrapper, "utf8"), "old\n");
+});
+
+test("a settings change made while the installer flushes its own version is kept", (t) => {
+  const s = sim({ mounted: false }), settings = mk(path.join(s.home, ".claude/settings.json"), "{}\n"), mine = '{"permissions":{"deny":["Read(x)"]}}\n';
+  const chmod = fs.chmodSync;
+  t.mock.method(fs, "chmodSync", (file, mode) => { chmod(file, mode); if (String(file).startsWith(`${settings}.`)) fs.writeFileSync(settings, mine); });
+  assert.throws(() => installPackage(plugin, s.env), /activation conflict: .*settings\.json\. Your previous files are active again/);
+  assert.equal(fs.readFileSync(settings, "utf8"), mine);
+  assert.deepEqual(fs.readdirSync(path.dirname(settings)), ["settings.json"]);
+});
+
+test("recovery removes the copy of the settings that a killed install left beside them", () => {
+  const s = sim({ mounted: false }), settings = mk(path.join(s.home, ".claude/settings.json"), '{"env":{"TOKEN":"made up"}}\n'), before = fs.readFileSync(settings);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `import fs from "node:fs";
+    import { installPackage } from ${JSON.stringify(pathToFileURL(path.join(plugin, "installer.mjs")).href)};
+    const real = fs.renameSync;
+    fs.renameSync = (from, to) => { if (to === ${JSON.stringify(settings)}) process.exit(71); return real(from, to); };
+    installPackage(${JSON.stringify(plugin)}, process.env);`], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 30000 });
+  assert.equal(child.status, 71, child.stderr);
+  assert.equal(fs.readdirSync(path.dirname(settings)).length, 2, "the killed run left its temporary file");
+  const [id] = fs.readdirSync(path.dirname(path.dirname(receiptOf(s, "x"))));
+  const recovered = installer(s, "--recover", id);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.deepEqual(fs.readdirSync(path.dirname(settings)), ["settings.json"]);
+  assert.deepEqual(fs.readFileSync(settings), before);
+});
+
+test("an install under a loose umask leaves nothing that another account can write, and repairs what is", (t) => {
+  const s = sim({ mounted: false }), src = path.join(s.root, "package"), machine = path.join(s.home, "dev/machine"), umask = process.umask(0o002);
+  t.after(() => process.umask(umask));
+  for (const name of ["runtime", "machine", "fragments", "installer.mjs", "install-lock.mjs"]) fs.cpSync(path.join(plugin, name), path.join(src, name), { recursive: true });
+  assert.equal(spawnSync("/bin/chmod", ["-R", "g+w", src]).status, 0);
+  const loose = () => spawnSync("/usr/bin/find", ["runtime", "bin", "state"].map((name) => path.join(machine, name)).concat("(", "-perm", "-020", "-o", "-perm", "-002", ")"), { encoding: "utf8" }).stdout;
+  fs.chmodSync(path.join(machine, "state/clean-development"), 0o775);
+  const first = installPackage(src, s.env, { config: true });
+  assert.equal(loose(), "");
+  assert.ok(first.notes.some((note) => note.startsWith("write permission for other accounts is taken away from ")), first.notes.join("\n"));
+  fs.chmodSync(path.join(first.runtime, "lib/conf.mjs"), 0o664);
+  installPackage(src, s.env);
+  assert.equal(loose(), "", "an installed release is repaired as well");
+});
+
+test("a chosen harness gets a private settings folder, and rollback removes it again", () => {
+  const s = sim({ mounted: false }), folder = path.join(s.home, ".codex"), installed = installer(s, "--harness", "codex");
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(fs.statSync(folder).mode & 0o777, 0o700);
+  assert.equal(fs.existsSync(path.join(s.home, ".claude")), false);
+  assert.match(installed.stderr, /open \/hooks in Codex/);
+  assert.equal(rollback(s, receiptId(JSON.parse(installed.stdout))).status, 0);
+  assert.equal(fs.existsSync(folder), false);
+});
+
+test("the recorded rollback command works when HOME lies below a link", () => {
+  const s = sim({ mounted: false, linkedHome: true }), installed = installPackage(plugin, s.env);
+  const command = fs.readFileSync(installed.rollbackRecord, "utf8").split("```sh\n")[1].split("\n```")[0];
+  const result = spawnSync("/bin/sh", ["-c", command], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, "rolled-back");
+  assert.equal(fs.existsSync(path.join(s.home, "dev/machine/bin/clean-development")), false);
+});
+
+test("rollback refuses a missing older release and names policy keys that it does not know", () => {
+  const s = sim({ mounted: false }), old = path.join(s.root, "old-package");
+  for (const name of ["runtime", "machine", "fragments", "installer.mjs", "install-lock.mjs"]) fs.cpSync(path.join(plugin, name), path.join(old, name), { recursive: true });
+  fs.writeFileSync(path.join(old, "runtime/VERSION"), "1.0.1\n");
+  // Stands in for a reader from before the layout keys.
+  const conf = path.join(old, "runtime/lib/conf.mjs");
+  fs.writeFileSync(conf, `${fs.readFileSync(conf, "utf8").replace("export function loadConf(", "function presentReader(")}
+export function loadConf(...args) { const conf = presentReader(...args); if (conf.devExternalSet) conf.errors.push("unknown policy key DEV_EXTERNAL"); return conf; }\n`);
+  const first = installPackage(old, s.env), id = receiptId(installPackage(plugin, s.env));
+  fs.appendFileSync(s.config, `DEV_EXTERNAL=${s.vol}/dev\n`);
+  fs.renameSync(first.runtime, `${first.runtime}-moved`);
+  const refused = rollback(s, id);
+  assert.equal(refused.status, 1); assert.ok(refused.stderr.includes(`the previous release is no longer there: ${first.runtime}`), refused.stderr);
+  assert.ok(fs.readFileSync(hookShimPath(s.env), "utf8").includes(path.join(runtimeRoot(s.env), VERSION)), "nothing was restored");
+  fs.renameSync(`${first.runtime}-moved`, first.runtime);
+  const result = rollback(s, id);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /release 1\.0\.1 refuses your storage\.conf \(unknown policy key DEV_EXTERNAL\)/);
+});
+
+test("the rollback record names a commit only when the source is tracked there, and says when it was changed", () => {
+  const s = sim({ mounted: false }), outer = path.join(s.root, "outer"), src = path.join(outer, "package");
+  for (const name of ["runtime", "machine", "fragments", "installer.mjs", "install-lock.mjs"]) fs.cpSync(path.join(plugin, name), path.join(src, name), { recursive: true });
+  const git = (...args) => {
+    const r = spawnSync("git", ["-C", outer, ...NO_MAINTENANCE, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { env: s.env, encoding: "utf8", timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
+  };
+  const recorded = (env = s.env) => /^Source commit: (.*)$/m.exec(fs.readFileSync(installPackage(src, env).rollbackRecord, "utf8"))[1];
+  git("init", "-q"); git("commit", "-q", "--allow-empty", "-m", "unrelated");
+  assert.equal(recorded(), "unavailable (source is not a Git checkout)");
+  git("add", "."); git("commit", "-q", "-m", "package");
+  const commit = git("rev-parse", "HEAD");
+  fs.appendFileSync(path.join(src, "machine/storage.conf"), "# my drive\n");
+  assert.equal(recorded(), commit, "an edited sample policy is expected");
+  fs.appendFileSync(path.join(src, "fragments/merge-hooks.py"), "# changed\n");
+  assert.equal(recorded(), `${commit} (with local changes)`);
+  assert.match(recorded({ ...s.env, PATH: path.join(s.root, "no-programs") }), /^unavailable \(Git failed: /);
+});
+
+test("an install says why it does not use a drive that refuses a real write", (t) => {
+  const s = sim(), open = fs.openSync;
+  t.mock.method(fs, "openSync", (file, flags, ...rest) => {
+    if (path.dirname(String(file)) === s.ext && flags === "wx") throw Object.assign(new Error("EROFS"), { code: "EROFS" });
+    return open(file, flags, ...rest);
+  });
+  const installed = installPackage(plugin, { ...s.env, CLEAN_DEV_PROBE_RETRY_MS: "0" });
+  assert.equal(installed.mode, "internal");
+  assert.ok(installed.notes.some((note) => /^the external drive is not used: .*EROFS/.test(note)), installed.notes.join("\n"));
 });

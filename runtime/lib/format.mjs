@@ -27,3 +27,10 @@ export function formatRows(rows, { width } = {}) {
     return `${label.padEnd(labelWidth)} ${row.value}`;
   });
 }
+
+// Control, line-break and bidirectional characters in a name are shown as \u000a and so on, so that a name can neither
+// look like another line of the output nor reach the terminal as an escape code. A backslash that already begins such
+// a sequence is escaped too, so that two different names never look the same.
+export const visible = (text) => String(text).replace(
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]|\\(?=u[0-9a-f]{4})/g,
+  (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);

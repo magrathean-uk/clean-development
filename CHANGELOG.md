@@ -1,5 +1,63 @@
 # Changelog
 
+## 2026.12.2 - 23 December 2026
+
+Behaviour changes to know before you upgrade:
+
+- Worktrees and jobs never go to `~/dev/machine` any more. Without a usable folder on the drive the work root is `~/dev/work`, which the shell creates. Cleanup and the layout check still find what is in the earlier work folders.
+- Cleanup needs a known repository for every job: `<repo>` in `jobs/<repo>/<task>` must be the name of a folder in `~/dev/source` or in a folder of `DEV_REPO_DIRS`. While a folder of `DEV_REPO_DIRS` is missing, cleanup offers nothing. `cleanup --apply` refuses while `storage.conf` is missing or empty.
+- Ignored names match in any letter case. An ignore entry with a slash inside, a `*` in `DEV_REPO_DIRS`, a second line for a list key and one variable in two layout entries are now layout errors, which stop cleanup and the layout commands and make `report --check` exit 1.
+- The installer adds the hook only for a harness whose settings folder exists; `--harness claude` or `--harness codex` installs it anyway. It refuses to run as root.
+- The text of the generated README files changed, so the layout check reports each of them once. Run `clean-development layout --write-readmes`.
+- `EXTERNAL_VOLUME_ID` is a new policy key. Older releases treat a policy with it as invalid, so remove the line before a rollback.
+- Node.js 20 gets no security fixes any more. This release still runs on 20.12 or later; a coming release will need Node.js 22.
+
+### Breaking
+
+`CONTRACT.md` now has a number of its own, because the release number is a date. This release is contract 3; 2.0 to 2026.12.1 were contract 2.
+
+- Exit 75 means only that another cleanup or full report is running. A scan lock that cannot be taken at all exits 2.
+- The installer exits 1, not 0, when a rollback or recovery ends as `recovery-required`.
+- `layout --write-readmes` exits 1, not 2, when it left a README or a root alone that the user has to look at, and writes the other root all the same.
+- `cleanup --apply` also exits 3 without a policy.
+- JSON: a measurement that ran out of time gives the size counted so far instead of null, and `command` of a lane can be null.
+- `DEVDRIVE` is the value of `DEV_EXTERNAL`. `DEVDRIVE`, `DEV_CACHE_VOLUME` and `DEVLIBRARY` are deprecated and will go in a later release; the folder of `DEVLIBRARY` is no longer created.
+- The columns of `MANIFEST.txt` changed. The installer no longer creates `trash` in the cache roots, and `scripts/plan-hooks.py` is gone.
+- In a project file, `cmd` and `reason` of a lane must not hold control or bidirectional characters, and `.git` is refused in any letter case.
+
+Cleanup:
+
+- Searches the current and all earlier work folders and finds a project's jobs under every name that its checkouts have. It names the reason for everything that it leaves out, such as an invalid project file or an ignore pattern.
+- Never offers folders that several projects share, folders of agent sessions, a declared folder reached through a link stored in Git or one that holds Git data, or a folder with a linked worktree in it. A commit or a staged file counts as a recent change of a worktree, and its line names files that Git ignores.
+- Shows the space on the drive, the total and the command to apply. Slow folders come last and get at most `CLEAN_DEV_CLEANUP_ITEM_BUDGET_S` each, so they no longer end the run, and an unfinished run shows what it measured.
+- Apply writes a manifest that explains itself, with one line before and one after each move, and prints its path before the first move. All checks of an item come before its line.
+- Apply leaves an empty folder in the place of a declared one, so that the project's link keeps working. It checks who owns the Trash folder, and reports a Trash that cannot be used once.
+- The busy message names the running process. After a signal the command ends even when a drive has stopped answering.
+
+Report, layout, lanes and hook:
+
+- The report gives warnings, the work root, sizes on the drive, and old agent folders. It says when the shell was started with other storage or another release, and when a cache folder cannot be used. The time budget is shared fairly, and a cache folder that is a link is measured at its target.
+- The layout class `managed` marks live work and state that only cleanup may clear. The sample policy uses it for `work` and `machine`.
+- The layout check says when a root cannot be read, when the drive went away during the check and when a `DEV_SIZE_DIRS` entry matches nothing. The size limit is 500 MiB.
+- A lane without a runner prints `eval '<cmd>'` after the `cd`, so that all of it runs in the project folder. A `linux` or `windows` lane gets no command line when the runners file is unusable. Each rejected prefix is named with the reason.
+- `init` uses the top of the repository, shows the settings of an existing file in the current form, writes the file in one step and no longer writes `heavy`. The help text describes each command.
+- The session line names an invalid or missing policy and an invalid layout, and waits at most 800 milliseconds for a drive.
+
+Shell:
+
+- External mode needs a probe file that opens for writing. With `EXTERNAL_VOLUME_ID` it also needs the drive's identity file, so another drive of the same name is not used.
+- `env.zsh` creates its folders private to the user and nothing at all in a root shell. `DEV_ENV_PATH_ONLY=1` puts the installed command first in `PATH` again after macOS has changed the order.
+- The shell and the command read a policy alike: the same white space, no byte order mark, and an unreadable file is invalid.
+
+Installer:
+
+- `notes` says what needs attention, such as local changes that are replaced, a harness in another folder, the approval in Codex or an outdated `env.zsh`. A dry run also works while a transaction is unfinished. For a version manager's Node.js the program itself is recorded, not the shim.
+- A rollback takes only the hook entry out of a settings file that you edited since, or leaves the file alone when that could change another hook or value. It keeps an edited `storage.conf`, and names the keys that the older release refuses. A failed install says whether anything is left to do.
+- The hook merge keeps the format of the settings file and leaves an entry with the current command as you changed it. It no longer refuses because of a disabled Codex hook that does not move. `merge-hooks.py --print` prints the merged file.
+- The installed files have fixed permissions. The installer takes write permission for other accounts away from its own folders.
+
+Documents: how to install the skill for each harness, update and remove the policy text, accept only your own drive, undo a hook merge and restore from the Trash. The check of the documents covers every file of the package, and `npm run check` refuses changes to a tagged version.
+
 ## 2026.12.1 - 23 December 2026
 
 Behaviour changes to know before you upgrade:
@@ -30,7 +88,14 @@ Documents: the skill asks for approval before every apply; the README and the gu
 
 ## 2026.12.0 - 16 December 2026
 
-- Calendar version numbering (`YYYY.M.N`); no change in behaviour. The command and installation contracts are unchanged.
+- Calendar version numbering (`YYYY.M.N`). Nothing else changed since 2.2.0.
+
+The release before this one on the releases page is 1.0.1. If you come from there, these are the main changes:
+
+- Cleanup no longer offers cache and scratch folders that no project declares, and a disabled or invalid project gives it no authority (2.0.0). Make a new preview after the upgrade.
+- Worktrees move with Git and are restored with `git worktree move`. Cleanup runs one at a time, within time limits and with a real `--project` scope (1.1.2, 2.0.0).
+- The folder layout in `storage.conf` with the `layout` command, and `DEV_EXTERNAL` for the work root (1.1.0). Reports with a time budget (2.1.0).
+- Work lanes in the project file with the `lanes` command (2.2.0). Releases before 2.2.0 reject a project file with `lanes`.
 
 ## 2.2.0
 
@@ -111,7 +176,7 @@ Cleanup is safe to run on a busy machine. On 27 November 2026 five overlapping w
 ## 1.0.1
 
 - First public 1.x release. The internal 1.0.0 release added a field to the agent-home inventory that the 0.8.0 report rejected after a package rollback. This release restores the 0.8.0 line format and records restart reasons in a sidecar.
-- The monorepo's `dev-parity` checks both release-local rollback modules against their package sources.
+- Checks both release-local rollback modules against their package sources.
 
 ## 1.0.0
 
@@ -119,7 +184,7 @@ Cleanup is safe to run on a busy machine. On 27 November 2026 five overlapping w
 - Removes the rollback record when an unfinished installation is restored.
 - Passes the report check option from the CLI to the report function.
 - Installs without restarting running sessions, refreshing the shared Clean Development hook and skill for numbered Claude profiles while preserving their previous snapshots.
-- Prints per-home restart reasons in the monorepo installer and report based on changes to the skill text loaded by each enabled home.
+- Prints per-home restart reasons in the report based on changes to the skill text loaded by each enabled home.
 - Freezes the interface in `CONTRACT.md` for 1.x: removing or renaming a contract item requires 2.0.
 
 ## 0.8.0

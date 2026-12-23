@@ -6,9 +6,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { cli, hook, layoutSim, mk, plugin, sim, snapshot } from "./helpers.mjs";
 import { loadConf } from "../runtime/lib/conf.mjs";
-import { workRoot, detect } from "../runtime/lib/storage.mjs";
+import { context, workRoot } from "../runtime/lib/storage.mjs";
 import { cleanup } from "../runtime/lib/cleanup.mjs";
-import { checkLayout, layoutText } from "../runtime/lib/layout.mjs";
+import { checkLayout, layoutText, writeReadmes } from "../runtime/lib/layout.mjs";
 
 const DAY = 86400000;
 
@@ -66,7 +66,19 @@ test("layout --check is clean after --write-readmes and reports each finding kin
     `unknown-entry ${s.vol}/dev/worktrees`
   ].sort());
   assert.match(r.findings.find((f) => f.kind === "idle-work").detail, /idle 2\d days/);
+  assert.match(r.findings.find((f) => f.kind === "oversize").detail, /^over 500 MiB \(the scan stopped at the limit\)/);
   assert.match(check(s, false).stdout, /layout: 7 findings/);
+});
+
+test("a name from the disk cannot look like another line of the report", () => {
+  const s = layoutSim(), dev = path.join(s.home, "dev");
+  assert.equal(writeReadmes(s.env).status, 0);
+  fs.mkdirSync(path.join(dev, "stray\nlayout: clean\u001b[2J"));
+  fs.symlinkSync("stray\nlayout: clean\u001b[2J", path.join(dev, "pointer"));
+  const r = checkLayout(s.env), text = layoutText(r);
+  assert.equal(text.split("\n").length, 2 + 2 + 1, text);
+  assert.ok(text.includes(`finding: ${dev}/stray\\u000alayout: clean\\u001b[2J (directory not in the layout)`), text);
+  assert.ok(r.findings.some((f) => f.path === path.join(dev, "stray\nlayout: clean\u001b[2J")), "the data keeps the real name");
 });
 
 test("layout --check skips the external root when unmounted and is skipped without layout", () => {
@@ -117,15 +129,17 @@ function inspected() {
 }
 const PARTIAL = "layout: no findings in the parts checked (partial inspection)";
 const lastLine = (r) => layoutText(r).split("\n").at(-1);
-// Runs fn while listing `dir` fails as it does for a folder without read permission.
-function unreadable(dir, fn) {
-  const { readdirSync } = fs;
-  fs.readdirSync = function (p, ...rest) {
-    if (p === dir) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-    return readdirSync.call(this, p, ...rest);
+// Runs fn while a call of the fs function `name` fails with `code` for every path that `fails` accepts.
+function failing(name, code, fails, fn) {
+  const original = fs[name];
+  fs[name] = function (...args) {
+    if (fails(...args)) throw Object.assign(new Error(`${code}: made up`), { code });
+    return original.apply(this, args);
   };
-  try { return fn(); } finally { fs.readdirSync = readdirSync; }
+  try { return fn(); } finally { fs[name] = original; }
 }
+// As for a folder without read permission.
+const unreadable = (dir, fn) => failing("readdirSync", "EACCES", (p) => p === dir, fn);
 
 test("idle time is judged only after a complete walk", () => {
   const { s, task } = inspected();
@@ -145,6 +159,36 @@ test("idle time is judged only after a complete walk", () => {
   assert.equal(lastLine(checkLayout(s.env, { limits: { idleBudget: 1 } })), "layout: clean");
 });
 
+test("the idle walk stops at recent work, and all work folders share one limit", () => {
+  const { s, task } = inspected(), group = path.dirname(task), old = (Date.now() - 20 * DAY) / 1000;
+  const age = (...items) => { for (const item of items) fs.utimesSync(item, old, old); };
+  // Only one entry is recent; the walk takes names from the end of the alphabet first, so it must not read a and b.
+  age(path.join(task, "a"), path.join(task, "b"), task);
+  const read = [];
+  assert.equal(lastLine(failing("lstatSync", "EIO", (p) => { read.push(p); return false; }, () => checkLayout(s.env))), "layout: clean");
+  assert.equal(read.includes(path.join(task, "c")), true); assert.equal(read.includes(path.join(task, "a")), false);
+  // Three idle folders of four entries each and a limit of six: one is judged, two are not. The recent one costs nothing.
+  age(path.join(task, "c"), task);
+  for (const name of ["task-2", "task-3"]) {
+    for (const file of ["a", "b", "c"]) age(mk(path.join(group, name, file)));
+    age(path.join(group, name));
+  }
+  mk(path.join(group, "active", "file"));
+  const r = checkLayout(s.env, { limits: { idleTotal: 6 } });
+  assert.deepEqual(kinds(r), [`idle-work ${task}`]);
+  assert.deepEqual(r.notes, ["idle-work check stopped after 6 entries; 2 work folders not judged"]);
+});
+
+test("idle work is found in the earlier work folders too", () => {
+  const { s } = inspected(), old = (Date.now() - 20 * DAY) / 1000;
+  const tasks = [path.join(s.home, "dev", "work"), path.join(s.home, "dev", "machine")].map((work) => {
+    const task = path.join(work, "jobs", "proj", "earlier");
+    for (const item of [mk(path.join(task, "out.txt")), task]) fs.utimesSync(item, old, old);
+    return task;
+  });
+  assert.deepEqual(kinds(checkLayout(s.env)), tasks.map((task) => `idle-work ${task}`).sort());
+});
+
 test("the size check reads whole folders and notes what it could not read", () => {
   const { s, record } = inspected();
   const stopped = checkLayout(s.env, { limits: { sizeBudget: 2 } });
@@ -161,9 +205,15 @@ test("a cut, unreadable or missing root or work folder makes the inspection part
   const { s, task } = inspected();
   const dev = path.join(s.home, "dev"), jobs = path.dirname(path.dirname(task));
   const incomplete = (p) => `${p} is too large or not readable; not all of its entries were checked`;
-  for (const dir of [dev, jobs, path.dirname(task)]) {
+  for (const dir of [jobs, path.dirname(task)]) {
     const r = unreadable(dir, () => checkLayout(s.env));
     assert.deepEqual(r.findings, []); assert.deepEqual(r.notes, [incomplete(dir)], dir); assert.equal(lastLine(r), PARTIAL);
+  }
+  // A root that cannot be listed was not checked.
+  for (const [name, dir] of [["internal", dev], ["external", path.join(s.vol, "dev")]]) {
+    const r = unreadable(dir, () => checkLayout(s.env));
+    assert.deepEqual(r.findings, []); assert.deepEqual(r.notes, [`${dir} cannot be read (EACCES); its layout checks skipped`]);
+    assert.equal(r.roots.find((root) => root.name === name).checked, false); assert.equal(lastLine(r), PARTIAL);
   }
   // Ignored names do not count towards the limit and are not printed.
   const at = fs.readdirSync(dev).length;
@@ -179,9 +229,59 @@ test("a cut, unreadable or missing root or work folder makes the inspection part
   assert.deepEqual(missing.notes, [`${s.vol}/dev missing; its layout checks skipped`]); assert.equal(lastLine(missing), PARTIAL);
 });
 
+test("a drive that goes away during the check is not reported as checked", () => {
+  const { s } = inspected(), root = path.join(s.vol, "dev"), dev = path.join(s.home, "dev");
+  mk(path.join(root, "a-stray"));
+  fs.symlinkSync(path.join(root, "lab"), path.join(dev, "lab-link"));
+  assert.deepEqual(kinds(checkLayout(s.env)), [`unknown-entry ${root}/a-stray`]);
+  // The first listing of the external root still works. After it every path on the volume is gone.
+  const onVolume = (p) => p === s.vol || String(p).startsWith(s.vol + path.sep);
+  let gone = false;
+  const original = fs.readdirSync;
+  fs.readdirSync = function (p, ...rest) { const names = original.call(this, p, ...rest); if (p === root) gone = true; return names; };
+  let r;
+  try { r = failing("lstatSync", "ENOENT", (p) => gone && onVolume(p), () => checkLayout(s.env)); } finally { fs.readdirSync = original; }
+  assert.equal(gone, true);
+  assert.deepEqual(r.roots.map((x) => [x.name, x.checked]), [["internal", true], ["external", false]]);
+  assert.deepEqual(r.findings, []); assert.equal(lastLine(r), PARTIAL);
+  assert.ok(r.notes.includes("External was disconnected, changed or became unreadable during the check; nothing on it was judged"));
+  // A listing that fails only at the last look counts as well.
+  let looks = 0;
+  r = failing("readdirSync", "EPERM", (p) => p === root && ++looks > 1, () => checkLayout(s.env));
+  assert.equal(r.roots[1].checked, false); assert.deepEqual(r.findings, []);
+});
+
+test("a README that access rules hide is reported as such, without advice to move it", () => {
+  const { s } = inspected(), readme = path.join(s.vol, "dev", "README.md");
+  const r = failing("openSync", "EPERM", (p) => p === readme, () => checkLayout(s.env));
+  assert.deepEqual(r.findings, [{ kind: "readme-drift", path: readme, detail: "cannot be read (EPERM)" }]);
+});
+
+test("settings that check nothing are notes", () => {
+  const { s } = inspected(), dev = path.join(s.home, "dev"), text = fs.readFileSync(s.config, "utf8");
+  fs.symlinkSync(path.join(dev, "records"), path.join(dev, "source", "linked"));
+  for (const pattern of ["record/*", "source/linked/*"]) {
+    fs.writeFileSync(s.config, text.replace(/^DEV_SIZE_DIRS=.*$/m, `DEV_SIZE_DIRS="records/* ${pattern}"`));
+    const r = checkLayout(s.env);
+    assert.deepEqual(r.notes, [`DEV_SIZE_DIRS entry ${pattern} matches no folder below ${dev}; nothing measured`]);
+    assert.equal(lastLine(r), PARTIAL);
+  }
+  fs.writeFileSync(s.config, text.replace(/^DEV_LAYOUT=.*\n/gm, ""));
+  assert.ok(checkLayout(s.env).notes.includes("DEV_REPO_DIRS and DEV_SIZE_DIRS checked nothing: ~/dev has no DEV_LAYOUT line"));
+});
+
+test("the folders macOS keeps on a volume are no findings when the volume is the external root", () => {
+  const s = layoutSim(), hidden = [".Trashes", ".fseventsd", ".Spotlight-V100", ".TemporaryItems", ".DocumentRevisions-V100"];
+  fs.writeFileSync(s.config, fs.readFileSync(s.config, "utf8").replace(/^DEV_EXTERNAL=.*$/m, `DEV_EXTERNAL=${s.vol}`));
+  for (const name of [...hidden, ".other"]) fs.mkdirSync(path.join(s.vol, name));
+  fs.mkdirSync(path.join(s.home, "dev", ".Trashes"));
+  const unknown = checkLayout(s.env).findings.filter((f) => f.kind === "unknown-entry").map((f) => path.relative(s.root, f.path)).sort();
+  assert.deepEqual(unknown, ["Volumes/External/.other", "Volumes/External/dev", "home/dev/.Trashes"]);
+});
+
 test("layout exit 2 on invalid layout entries, invalid policy and argument errors", () => {
   for (const line of ['DEV_LAYOUT="source bogus Wrong class"', 'DEV_LAYOUT="../up keep Escapes"', 'DEV_LAYOUT="x keep DEV_EXTERNAL_ROOT Reserved"',
-    'DEV_LAYOUT="source keep Twice"', 'DEV_SIZE_DIRS="records/.."']) {
+    'DEV_LAYOUT="source keep Twice"']) {
     const s = layoutSim({ extra: line });
     assert.equal(loadConf(s.env).valid, true, `${line} leaves routing valid`);
     const r = check(s);
@@ -205,6 +305,7 @@ test("generated README lists both roots with class, purpose and drive, then the 
   assert.ok(mac.includes("| `machine/` | rebuild | Tool plumbing \\| caches | internal |"));
   assert.ok(mac.includes("| `lab/` | keep | Lab data | External |"));
   assert.ok(mac.includes("1. Code we write goes in source/.\n2. Nothing else belongs at a root.\n"));
+  assert.match(mac, /managed is cleared only through `clean-development cleanup`/);
   const ext = fs.readFileSync(path.join(s.vol, "dev", "README.md"), "utf8");
   assert.ok(ext.startsWith(`# ${s.vol}/dev\n`));
   assert.ok(ext.indexOf("`records/`") < ext.indexOf("`source/`"), "own root first");
@@ -213,30 +314,59 @@ test("generated README lists both roots with class, purpose and drive, then the 
   assert.equal(result(check(s), 1).findings.filter((f) => f.kind === "readme-drift").length, 2);
   cli(s, ["layout", "--write-readmes"]);
   const once = fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8");
-  cli(s, ["layout", "--write-readmes"]);
+  const again = cli(s, ["layout", "--write-readmes"]);
+  assert.equal(again.stdout, `unchanged ${s.home}/dev/README.md\nunchanged ${s.vol}/dev/README.md\n`); assert.equal(again.status, 0);
   assert.equal(fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8"), once);
   assert.equal(result(check(s), 0).findings.length, 0);
   // A symlinked README is never replaced.
   fs.rmSync(path.join(s.home, "dev", "README.md"));
   fs.symlinkSync(path.join(s.root, "elsewhere.md"), path.join(s.home, "dev", "README.md"));
-  assert.equal(cli(s, ["layout", "--write-readmes"]).status, 2);
+  const linked = cli(s, ["layout", "--write-readmes"]);
+  assert.equal(linked.status, 1); assert.match(linked.stdout, /home\/dev\/README\.md is a link and was left alone/);
   assert.equal(fs.existsSync(path.join(s.root, "elsewhere.md")), false);
 });
 
-test("layout preserves a hand-authored README and preflights both roots before writing", () => {
+test("a hand-authored README stays as it is and does not stop the other root", () => {
   const s = layoutSim();
   assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);
-  const readme = path.join(s.vol, "dev", "README.md");
-  fs.appendFileSync(readme, "\nOur handwritten recovery notes.\n");
-  fs.chmodSync(readme, 0o640);
+  const own = path.join(s.home, "dev", "README.md"), other = path.join(s.vol, "dev", "README.md");
+  fs.appendFileSync(own, "\nOur handwritten recovery notes.\n");
+  fs.chmodSync(own, 0o640);
   fs.appendFileSync(s.config, 'DEV_RULE="A new rule would update both generated files."\n');
-  const before = snapshot(s.root);
+  const before = snapshot(own);
   const write = cli(s, ["layout", "--write-readmes"]);
-  assert.deepEqual(snapshot(s.root), before);
-  assert.equal(write.status, 2, write.stdout + write.stderr);
-  assert.ok(write.stderr.includes(readme));
+  assert.equal(write.status, 1, write.stdout + write.stderr);
+  assert.deepEqual(snapshot(own), before);
+  assert.match(write.stdout, new RegExp(`^note: ${own} has content of its own and was left alone; .*\nwrote ${other}\n$`));
+  assert.match(fs.readFileSync(other, "utf8"), /A new rule/);
   const findings = result(check(s), 1).findings;
-  assert.ok(findings.some((item) => item.path === readme && /preserv/i.test(item.detail)));
+  assert.deepEqual(findings.map((item) => item.path), [own]); assert.match(findings[0].detail, /preserv/i);
+  // An ignored README is left out by both commands and is no reason to fail.
+  fs.writeFileSync(s.config, fs.readFileSync(s.config, "utf8").replace(/^DEV_IGNORE=.*$/m, 'DEV_IGNORE="private* README.md"'));
+  const ignored = cli(s, ["layout", "--write-readmes"]);
+  assert.equal(ignored.status, 0); assert.ok(ignored.stdout.includes(`README.md is an ignored name; ${own} not written`));
+  assert.deepEqual(snapshot(own), before);
+  assert.equal(result(check(s), 0).findings.length, 0);
+});
+
+test("a README is written on a drive without hard links, and a failed write does not hide the other one", () => {
+  const s = layoutSim(), files = [path.join(s.home, "dev", "README.md"), path.join(s.vol, "dev", "README.md")];
+  assert.deepEqual(failing("linkSync", "ENOTSUP", () => true, () => writeReadmes(s.env)), { lines: files.map((file) => `wrote ${file}`), status: 0 });
+  assert.deepEqual(checkLayout(s.env).findings, []);
+  for (const file of files) fs.rmSync(file);
+  assert.deepEqual(failing("linkSync", "ENOSPC", (tmp, file) => file === files[1], () => writeReadmes(s.env)),
+    { lines: [`wrote ${files[0]}`, `error: ${files[1]} not written (ENOSPC)`], status: 2 });
+  assert.deepEqual(files.map((file) => fs.existsSync(file)), [true, false]);
+  assert.deepEqual(fs.readdirSync(path.join(s.vol, "dev")).filter((name) => name.endsWith(".tmp")), []);
+});
+
+test("a refresh keeps the permission bits of a README, and a new one follows the umask", () => {
+  const s = layoutSim(), readme = path.join(s.home, "dev", "README.md"), mode = () => fs.statSync(readme).mode & 0o777;
+  const umask = process.umask(0o077);
+  try { writeReadmes(s.env); } finally { process.umask(umask); }
+  assert.equal(mode(), 0o600);
+  fs.appendFileSync(s.config, 'DEV_RULE="A third rule."\n');
+  assert.ok(writeReadmes(s.env).lines.includes(`wrote ${readme}`)); assert.equal(mode(), 0o600);
 });
 
 test("layout escapes a backslash beside a table separator", () => {
@@ -244,6 +374,15 @@ test("layout escapes a backslash beside a table separator", () => {
   assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);
   const readme = fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8");
   assert.ok(readme.includes(String.raw`| Keep \\\| Restore | internal |`));
+});
+
+test("placeholders and entities in purposes and rules stay visible when the README is rendered", () => {
+  const s = layoutSim({ extra: "DEV_LAYOUT=\"archive keep One <year> each, R&D & &lt; as text\"\nDEV_RULE=\"A project's paperwork goes in records/<project>/; scratch goes in work/.\"" });
+  writeReadmes(s.env);
+  const readme = fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8");
+  assert.ok(readme.includes(String.raw`| One \<year> each, R&D & \&lt; as text |`));
+  assert.ok(readme.includes(String.raw`3. A project's paperwork goes in records/\<project>/; scratch goes in work/.`));
+  assert.deepEqual(checkLayout(s.env).findings, []);
 });
 
 function shellEnv(s, shell, overrides = {}) {
@@ -263,8 +402,7 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
       assert.equal(env.CLEAN_DEV_MODE, mounted ? "external" : "internal");
       assert.equal(env.CLEAN_DEV_WORK, want);
       assert.equal(env.DEV_EXTERNAL, path.join(s.vol, "dev"));
-      const conf = loadConf(s.env);
-      assert.equal(workRoot(conf, detect(conf, s.env, { probe: false, create: false }).mode, s.env), want);
+      assert.equal(context(s.env).work, want);
     }
     // Missing work folders are created outside inspection mode (and not in it).
     const s = layoutSim({ mounted: false });
@@ -281,9 +419,10 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
       const conf = loadConf(ro.env);
       assert.equal(workRoot(conf, "external", ro.env), path.join(ro.home, "dev", "work"));
     } finally { fs.chmodSync(path.join(ro.vol, "dev"), 0o755); }
-    // Without DEV_EXTERNAL the 1.0 rule is unchanged.
+    // Without DEV_EXTERNAL the parent of LAB_ROOT is the external work root.
     const legacy = sim();
     assert.equal(shellEnv(legacy, shell, { DEV_ENV_INSPECT_ONLY: "1" }).CLEAN_DEV_WORK, path.join(legacy.vol, "dev"));
+    assert.equal(context(legacy.env).work, path.join(legacy.vol, "dev"));
   });
 
   test(`${shell}: layout variables and DEV_EXTERNAL agree with the runtime reader`, () => {
@@ -351,9 +490,9 @@ test("SessionStart adds a layout note only when the cheap checks find something"
   assert.ok(Date.now() - began < 1000);
   assert.match(text, /; layout: 2 findings, run clean-development layout --check$/);
   assert.deepEqual(snapshot(s.root), before);
-  // Invalid layout never breaks the line.
+  // An invalid layout never breaks the line; the line says so.
   fs.appendFileSync(s.config, 'DEV_LAYOUT="x bogus y"\n');
-  assert.doesNotMatch(line(hook(s, "session-start", "claude")), /; layout:/);
+  assert.match(line(hook(s, "session-start", "claude")), /; layout: invalid, run clean-development layout --check/);
 });
 
 test("cleanup honours the keep marker and never lists keep folders", () => {
@@ -364,9 +503,9 @@ test("cleanup honours the keep marker and never lists keep folders", () => {
   const plain = job("plain"), marked = job("marked"), nested = job("nested");
   mk(path.join(marked, ".clean-development-keep"), "");
   mk(path.join(nested, "release", ".clean-development-keep"), "");
-  const build = path.join(s.ext, "builds", "c-0123456789ab");
+  const build = path.join(s.ext, "builds", "marked");
   mk(path.join(build, "release", ".clean-development-keep"), "");
-  const unmarked = path.join(s.ext, "builds", "c-abcdefabcdef"), project = path.join(s.home, "dev", "source", "proj");
+  const unmarked = path.join(s.ext, "builds", "unmarked"), project = path.join(s.home, "dev", "source", "proj");
   mk(path.join(unmarked, "obj"));
   mk(path.join(project, ".clean-development.json"), '{"schemaVersion":2,"buildDirs":["marked","unmarked"]}');
   fs.symlinkSync(build, path.join(project, "marked"));

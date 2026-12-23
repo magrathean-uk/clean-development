@@ -1,50 +1,67 @@
-# Clean Development 2026.12.1 environment routing for macOS.
-# Loaded by EVERY zsh through ~/.zshenv (interactive or not, login or not; agent tool shells included), again at the end
-# of ~/.zprofile (path_helper reorders PATH in login shells), and sourced by bash 3.2 scripts.
-# Known limit: bash has no fork-free device check, so a stale mount directory on its parent's device that holds a real
-#   .fseventsd folder and a writable cache folder routes external in bash only (zsh, the runtime and the GUI feeders reject it).
-# Keep it POSIX: no zsh-only or bash-only syntax. Idempotent. Never prints to stdout, never exits, last command succeeds.
-# It creates missing routed folders under the cache root (nothing at all with DEV_ENV_INSPECT_ONLY=1).
+# Clean Development 2026.12.2 environment routing for macOS.
+# Loaded by EVERY zsh through ~/.zshenv (interactive or not, login or not; agent tool shells included) and sourced by
+# bash 3.2 scripts. macOS path_helper reorders PATH in login shells, so the last line of ~/.zprofile puts it right again
+# without the rest of the work: DEV_ENV_PATH_ONLY=1; . "$HOME/dev/machine/env.zsh"
+# Keep it to what zsh and bash 3.2 share. Idempotent. Never prints to stdout, never exits, last command succeeds, and an
+# ordinary start needs no fork. Messages go to stderr, in interactive shells only.
+# It writes three things: missing routed folders below the cache root (private to the user), a missing work folder and the
+# empty probe file in the external cache. With DEV_ENV_INSPECT_ONLY=1 (which also skips env.private.zsh) and in a root
+# shell it writes none of them: folders that root made in the user's cache would be closed to the user afterwards.
 #
-# Storage (single source: ~/dev/machine/storage.conf):
-#   external mode  the configured $EXTERNAL_VOLUME is mounted and $EXTERNAL_CACHE is a writable directory
-#                  -> DEVCACHE=$EXTERNAL_CACHE
-#   internal mode  otherwise -> DEVCACHE=$INTERNAL_ROOT (~/dev/machine/cache). Normal, not an error. Dependency caches
-#                  and builds route to the internal root too; nothing falls back to tool defaults.
-#   Cache root layout: deps/ (shared dependency caches), builds/ (build output), scratch/<key>/tmp (agent TMPDIR).
-#   Every shell decides the mode itself (fork-free probe below), so storage follows the drive.
+# CONTRACT.md lists every exported variable. The rules behind them, all from ~/dev/machine/storage.conf:
+# Mode: external when the configured volume is mounted and $EXTERNAL_CACHE on it accepts writes, otherwise internal, which
+#   is normal and not an error. Every shell decides for itself, so storage follows the drive. Caches, builds and agent
+#   scratch all go to the selected root; nothing falls back to the defaults of the tools.
+# Agent shells: CLAUDE_CODE_SESSION_ID (Claude Code sets it in every Bash tool and hook process) or CODEX_THREAD_ID (Codex
+#   sets it in every exec command) names the key, c-<last 12 characters> or x-<last 12 characters>. A non-empty
+#   CLAUDE_CODE_SESSION_ID wins, so Codex's shell_environment_policy.set blanks it. An ID that is short or holds a
+#   placeholder word gets no key.
+# Terminal shells (Warp, launchd, scripts) keep the macOS per-user TMPDIR, repaired only when it is missing, on removable
+#   media or in agent scratch.
+# Work root: CLEAN_DEV_WORK holds worktrees and jobs. With DEV_EXTERNAL set: $DEV_EXTERNAL/work in external mode. Without
+#   it: in external mode the parent of LAB_ROOT below the mounted volume, then EXTERNAL_ROOT. Otherwise ~/dev/work. Never
+#   ~/dev/machine, whose files every shell runs.
+# Layout: a DEV_LAYOUT or DEV_EXTERNAL_LAYOUT entry that names a DEV_ variable exports it. Layout values are literal text,
+#   and a problem in a layout line never changes routing. The runtime reads the rest of the layout.
 #
-# Agent shells: CLAUDE_CODE_SESSION_ID (Claude Code sets it in every Bash tool and hook process) or CODEX_THREAD_ID
-#   (Codex sets it in every exec command) names the key: c-<last 12 chars> or x-<last 12 chars>. A non-empty
-#   CLAUDE_CODE_SESSION_ID wins, so Codex's shell_environment_policy.set blanks it. Ids shorter than 12 characters or
-#   with a placeholder token (unset, placeholder, stub, ...) get no key. An agent shell gets
-#   TMPDIR=$DEVCACHE/scratch/<key>/tmp and CLEAN_DEV_BUILDS=$DEVCACHE/builds/<key>.
-# Terminal shells (Warp, launchd, scripts) keep the macOS per-user TMPDIR, repaired only when it is missing or on
-#   removable media, and get CLEAN_DEV_BUILDS=$DEVCACHE/builds/shell.
-# CLEAN_DEV_WORK is the work root for worktrees, jobs and bundles ($W/worktrees/<repo>/<task>, $W/jobs/<project>,
-#   $W/bundles/<repo>). With DEV_EXTERNAL set in storage.conf: $DEV_EXTERNAL/work in external mode, otherwise ~/dev/work
-#   (created when missing); unset when neither is usable. Without it (1.0 rule): the parent of LAB_ROOT below the
-#   mounted volume, otherwise EXTERNAL_ROOT, otherwise ~/dev/machine; unset when none is usable. A candidate must be writable, and it and each
-#   folder between it and the mount point (or HOME) must be a real directory, not a symlink.
-# Layout (optional, storage.conf DEV_LAYOUT / DEV_EXTERNAL_LAYOUT entries "<folder> <class> [DEV_VAR] <purpose>"): an
-#   entry that names a DEV_ variable exports it as ~/dev/<folder> or $DEV_EXTERNAL/<folder>; CLEAN_DEV_LAYOUT_VARS lists
-#   them, so a removed entry's variable is unset on the next source. Layout values are literal text, and a problem in a
-#   layout line never changes routing. DEV_EXTERNAL (the external dev root, default /Volumes/$EXTERNAL_VOLUME/dev) is
-#   always exported. The runtime reads the rest of the layout.
-#
-# Precedence: CLEAN_DEV_STAMP="<mode>|<root>|<key>" is exported. When an inherited stamp equals the one computed here,
-#   the shell sits in a tree this file already routed, so a routing variable that arrives non-empty is KEPT (a script's
-#   deliberate override survives nested zsh -c). Otherwise Clean Development routing variables are reset to the values
-#   below (a sloppy parent is corrected; a mode change re-routes everything). Locale, toolchain homes, application
-#   settings and other machine preferences are left to the host.
-# Test only: DEV_STORAGE_VOLUME_TEST=absent treats the external volume as absent; =present (alias =mounted, the runtime's
-#   name) is the normal probe: the external cache directory must exist and be writable (it never fakes a mount); =strict
-#   applies the zsh device check to fixture volumes too (it can only make routing stricter).
-#   DEV_ENV_INSPECT_ONLY=1 never writes (no mkdir, no env.private.zsh) so inspection tools can source this file safely.
+# Precedence: CLEAN_DEV_STAMP="<mode>|<root>|<key>" is exported. When an inherited stamp equals the one computed here, the
+#   shell sits in a tree this file already routed: a routing variable that arrives non-empty is KEPT (a script's deliberate
+#   override survives nested zsh -c), and the routed folders are not looked at again. Otherwise the routing variables are
+#   reset (a sloppy parent is corrected; a mode change re-routes everything). An agent shell always resets
+#   CLEAN_DEV_SCRATCH, CLEAN_DEV_BUILDS and TMPDIR, so that every command of a session shares one private place: a script
+#   that wants its own TMPDIR sets it inside the shell that uses it. Locale, toolchain homes, application settings and
+#   other machine preferences are left to the host.
+# Test only: DEV_STORAGE_VOLUME_TEST=mounted (alias present) skips the mount check, for fixture volumes on the test's own
+#   disk; =absent treats the volume as absent; any other value is the normal check.
+
+# ---- PATH: expose the installed Clean Development command; preserve host toolchain and application paths. -----------
+__cd_path_front() {
+  __np=""
+  for __e in "$@"; do
+    [ -n "$__e" ] || continue
+    case ":$__np:" in *":$__e:"*) ;; *) __np="${__np:+$__np:}$__e" ;; esac
+  done
+  __old="${PATH:-}"
+  while [ -n "$__old" ]; do
+    case $__old in *:*) __e="${__old%%:*}"; __old="${__old#*:}" ;; *) __e="$__old"; __old="" ;; esac
+    [ -n "$__e" ] || continue
+    case "$__e" in "$HOME/Library/Application Support/clean-development/bin") continue ;; esac
+    case ":$__np:" in *":$__e:"*) ;; *) __np="${__np:+$__np:}$__e" ;; esac
+  done
+  PATH="$__np"
+  unset __np __old __e
+}
+if [ "${DEV_ENV_PATH_ONLY:-}" = 1 ]; then
+  unset DEV_ENV_PATH_ONLY
+  __cd_path_front "$HOME/dev/machine/bin"
+  export PATH
+  unset -f __cd_path_front
+  return 0
+fi
 
 export DEV="$HOME/dev"
 export DEVMACHINE="$DEV/machine"
-export CLEAN_DEV_VERSION=2026.12.1
+export CLEAN_DEV_VERSION=2026.12.2
 
 # ---- storage.conf (defaults first; the file may override every key) -------------------------------------------
 # The accepted key set matches the runtime's reader, so one file stays valid for both. Only the path keys route here;
@@ -56,8 +73,8 @@ export CLEAN_DEV_VERSION=2026.12.1
 #   "read" empties a name because a refused assignment to a readonly one ends a POSIX-mode Bash. Known limit: a zsh
 #   array with one of these names returns as one string.
 __cd_host() {
-  for __cd_k in EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
-    DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
+  for __cd_k in EXTERNAL_VOLUME EXTERNAL_VOLUME_ID EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT \
+    SD_VOLUME DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
     SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
     DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS; do
     case "$1" in
@@ -75,6 +92,7 @@ __cd_host() {
 __cd_host save
 unset STORAGE_CONF_VERSION DEV_EXTERNAL
 EXTERNAL_VOLUME=External
+EXTERNAL_VOLUME_ID=
 EXTERNAL_ROOT=/Volumes/External/dev
 EXTERNAL_CACHE=/Volumes/External/dev/cache
 INTERNAL_ROOT="$DEVMACHINE/cache"
@@ -82,6 +100,9 @@ LAB_ROOT=/Volumes/External/dev/lab
 MODELS_ROOT=/Volumes/External/models
 SD_VOLUME=
 __cd_conf_ok=1
+# Writes are for the user's own shells: an inspection promises none, and what root creates here the user cannot change.
+__cd_write=1
+if [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ] || [ "${EUID:-}" = 0 ]; then __cd_write=0; fi
 # storage.conf is data, not a shell programme. Parse without forks or evaluating file contents.
 # Only validated variable NAMES enter eval; substituted values are never parsed as shell syntax.
 __cd_defined='|HOME|'
@@ -96,14 +117,18 @@ __cd_layvar() {
 }
 # A problem on a layout line is a layout error (the runtime reports it); it never changes routing.
 __cd_bad() { [ "$__cd_lk" = 1 ] || __cd_conf_ok=0; }
-if [ -r "$DEVMACHINE/storage.conf" ]; then
+# The white space both readers trim. [[:space:]] would depend on the locale. A byte order mark is none of it, so it makes
+# the first line, and with it the policy, invalid.
+__cd_ws=$' \t\r\v\f'
+if [ -f "$DEVMACHINE/storage.conf" ] && [ -r "$DEVMACHINE/storage.conf" ]; then
   while IFS= read -r __cd_line || [ -n "$__cd_line" ]; do
-    __cd_line="${__cd_line#"${__cd_line%%[![:space:]]*}"}"
-    __cd_line="${__cd_line%"${__cd_line##*[![:space:]]}"}"
+    case "$__cd_line" in ''|\#*) continue ;; esac
+    __cd_line="${__cd_line#"${__cd_line%%[!$__cd_ws]*}"}"
+    __cd_line="${__cd_line%"${__cd_line##*[!$__cd_ws]}"}"
     case "$__cd_line" in ''|\#*) continue ;; *=*) ;; *) __cd_conf_ok=0; continue ;; esac
     __cd_k="${__cd_line%%=*}"; __cd_v="${__cd_line#*=}"; __cd_lk=0
     case "$__cd_k" in
-      STORAGE_CONF_VERSION|EXTERNAL_VOLUME|EXTERNAL_ROOT|EXTERNAL_CACHE|INTERNAL_ROOT|LAB_ROOT|MODELS_ROOT|SD_VOLUME|\
+      STORAGE_CONF_VERSION|EXTERNAL_VOLUME|EXTERNAL_VOLUME_ID|EXTERNAL_ROOT|EXTERNAL_CACHE|INTERNAL_ROOT|LAB_ROOT|MODELS_ROOT|SD_VOLUME|\
       DEPS_CAP_GB|DEPS_MIN_IDLE_HOURS|EXTERNAL_BUILD_DAYS|EXTERNAL_PRUNE_EVERY_DAYS|INTERNAL_BUILD_IDLE_HOURS|\
       SESSION_STALE_HOURS|BIG_DOWNLOAD_GB|INTERNAL_MIN_FREE_GB|DEV_TOP_ALLOW|HOME_DOT_ALLOW|HOME_DOTFILE_ALLOW|DEV_DOT_ALLOW|\
       DEV_EXTERNAL|DEV_LAYOUT|DEV_EXTERNAL_LAYOUT|DEV_RULE|DEV_IGNORE|DEV_EXTERNAL_IGNORE|DEV_REPO_DIRS|DEV_SIZE_DIRS) ;;
@@ -120,7 +145,7 @@ if [ -r "$DEVMACHINE/storage.conf" ]; then
       \'*) case "$__cd_v" in *\') __cd_v="${__cd_v#\'}"; __cd_v="${__cd_v%\'}"; __cd_expand=0 ;; *) __cd_bad; continue ;; esac ;;
       \") __cd_bad; continue ;;
       \"*) case "$__cd_v" in *\") __cd_v="${__cd_v#\"}"; __cd_v="${__cd_v%\"}" ;; *) __cd_bad; continue ;; esac ;;
-      *[[:space:]]*) __cd_bad; continue ;;
+      *[$__cd_ws]*) __cd_bad; continue ;;
     esac
     if [ "$__cd_expand" = 1 ]; then
       __cd_rest="$__cd_v"; __cd_result=''
@@ -141,15 +166,17 @@ if [ -r "$DEVMACHINE/storage.conf" ]; then
       __cd_v="$__cd_result$__cd_rest"
     fi
     # Repeatable layout keys add one entry per line and cannot be referenced as $KEY. A layout entry is
-    # "<folder> <class> [DEV_VAR] <purpose>" with single spaces; a valid, unreserved DEV_VAR is exported below.
+    # "<folder> <class> [DEV_VAR] <purpose>" with single spaces; a valid, unreserved DEV_VAR is exported below, for the first
+    # entry that names it.
     case $__cd_k in
       DEV_LAYOUT|DEV_EXTERNAL_LAYOUT)
         __cd_ln="${__cd_v%% *}"; __cd_lr="${__cd_v#"$__cd_ln"}"; __cd_lr="${__cd_lr# }"
         __cd_lc="${__cd_lr%% *}"; __cd_lr="${__cd_lr#"$__cd_lc"}"; __cd_lr="${__cd_lr# }"
         __cd_lv="${__cd_lr%% *}"
         case "$__cd_ln" in ''|.|..|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*) __cd_lv='' ;; esac
-        case "$__cd_lc" in keep|rebuild|scratch) ;; *) __cd_lv='' ;; esac
+        case "$__cd_lc" in keep|managed|rebuild|scratch) ;; *) __cd_lv='' ;; esac
         __cd_layvar "$__cd_lv" || __cd_lv=''
+        case "$__cd_lay" in *":$__cd_lv:"*) __cd_lv='' ;; esac
         if [ -n "$__cd_lv" ]; then
           if [ "$__cd_k" = DEV_LAYOUT ]; then __cd_lay="${__cd_lay}m:$__cd_lv:$__cd_ln;"; else __cd_lay="${__cd_lay}e:$__cd_lv:$__cd_ln;"; fi
         fi
@@ -159,6 +186,9 @@ if [ -r "$DEVMACHINE/storage.conf" ]; then
     eval "$__cd_k=\$__cd_v"
     __cd_defined="$__cd_defined$__cd_k|"
   done < "$DEVMACHINE/storage.conf"
+elif [ -e "$DEVMACHINE/storage.conf" ]; then
+  # A policy that is there but cannot be read is not the default policy.
+  __cd_conf_ok=0
 fi
 # The runtime computes dependent defaults in the same order when keys are omitted.
 case "$__cd_defined" in *'|EXTERNAL_ROOT|'*) ;; *) EXTERNAL_ROOT="/Volumes/$EXTERNAL_VOLUME/dev" ;; esac
@@ -166,6 +196,10 @@ case "$__cd_defined" in *'|EXTERNAL_CACHE|'*) ;; *) EXTERNAL_CACHE="$EXTERNAL_RO
 case "$__cd_defined" in *'|LAB_ROOT|'*) ;; *) LAB_ROOT="/Volumes/$EXTERNAL_VOLUME/dev/lab" ;; esac
 case "$__cd_defined" in *'|MODELS_ROOT|'*) ;; *) MODELS_ROOT="/Volumes/$EXTERNAL_VOLUME/models" ;; esac
 case "$EXTERNAL_VOLUME" in ''|*/*|.|..) __cd_conf_ok=0 ;; esac
+case "$__cd_defined" in *'|EXTERNAL_VOLUME_ID|'*)
+  case "$EXTERNAL_VOLUME_ID" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-]*) __cd_conf_ok=0 ;; esac
+  if [ "${#EXTERNAL_VOLUME_ID}" -lt 8 ] || [ "${#EXTERNAL_VOLUME_ID}" -gt 64 ]; then __cd_conf_ok=0; fi ;;
+esac
 # __cd_norm NAME: absolute path without . or .. components; collapse // and drop trailing slashes.
 __cd_norm() {
   eval "__cd_p=\${$1-}"
@@ -237,7 +271,7 @@ elif [ -n "$__cd_idbad" ]; then
   case $- in *i*) printf 'env.zsh: agent id rejected (%s); this shell gets no agent scratch\n' "$__cd_idbad" >&2 ;; esac
 fi
 
-# ---- mode (fork-free probe: name-based path, directory present, writable) ----------------------------------------
+# ---- mode (without a fork) ------------------------------------------------------------------------------------------
 # __cd_plain ANCHOR PATH: PATH is ANCHOR or below it, and ANCHOR and every component below it are directories that are
 #   not symlinks (the runtime applies the same rule before it uses a cache or work root).
 __cd_plain() {
@@ -255,26 +289,50 @@ __cd_plain() {
 }
 # __cd_wdir ANCHOR PATH: __cd_plain, and PATH is writable and searchable.
 __cd_wdir() { __cd_plain "$1" "$2" && [ -w "$2" ] && [ -x "$2" ]; }
+# __cd_id_ok FILE: without EXTERNAL_VOLUME_ID the volume's name is the only check; with it, the first line of the regular
+#   FILE must be that value, so that another volume of the same name cannot supply the caches.
+__cd_id_ok() {
+  [ -n "$EXTERNAL_VOLUME_ID" ] || return 0
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  __cd_line=''
+  { IFS= read -r __cd_line < "$1" || :; } 2>/dev/null
+  [ "$__cd_line" = "$EXTERNAL_VOLUME_ID" ]
+}
+# __cd_probe FILE: FILE opens for writing. test -w answers from the permission bits and misses a volume that macOS keeps
+#   this app from writing to. Appending nothing changes no byte; only a missing file is created (">|" for noclobber). The
+#   redirection is on a brace group because a failed one on ":" itself ends a POSIX-mode Bash.
+__cd_probe() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    { { :; } >> "$1"; } 2>/dev/null
+  else
+    { { :; } >| "$1"; } 2>/dev/null
+  fi
+}
 __cd_ext_ok() {
   [ "${DEV_STORAGE_VOLUME_TEST:-}" = absent ] && return 1
   [ "$__cd_conf_ok" = 1 ] || return 1
   __cd_wdir "$__cd_mp" "$EXTERNAL_CACHE" || return 1
-  # Mount identity (a stale mount point must not pass). Fixture volumes (not /Volumes/<name>) skip it unless the test
-  # asks for it. zsh, which runs every agent shell and the GUI feeder, compares devices with the zstat builtin as the
-  # runtime does: the mount point must sit on a different device from /Volumes and the cache on the mount point's.
-  # Bash 3.2 has no fork-free stat: it requires the .fseventsd folder macOS keeps at the root of every mounted writable
-  # volume (a stale mount directory has none), and the cache path above already has no redirected component. Residual
-  # limit: a same-device stale directory that holds a real .fseventsd passes in bash (no fork-free stricter check exists).
-  if [ "$__cd_mp" = "/Volumes/$EXTERNAL_VOLUME" ] || [ "${DEV_STORAGE_VOLUME_TEST:-}" = strict ]; then
+  # A parent shell that this file routed to the same external root has passed the checks that cost a write or that bash
+  # cannot make for itself.
+  case "${CLEAN_DEV_STAMP:-}" in "external|$EXTERNAL_CACHE|"*) __cd_seen=1 ;; *) __cd_seen=0 ;; esac
+  # Mount identity (a stale mount point must not pass). zsh, which runs every agent shell, compares devices with the zstat
+  # builtin as the runtime does: the mount point must sit on a different device from its parent and the cache on the mount
+  # point's. Bash 3.2 has no fork-free stat: it wants the .fseventsd folder macOS keeps at the root of a mounted writable
+  # local volume, or the parent shell's word for a volume without one. Known limit: a stale directory on its parent's
+  # device that holds a real .fseventsd, or that replaced the volume after the parent started, passes in bash.
+  case "${DEV_STORAGE_VOLUME_TEST:-}" in mounted|present) ;; *)
     if [ -n "${ZSH_VERSION:-}" ] && zmodload -F zsh/stat b:zstat 2>/dev/null; then
       __cd_dm=""; __cd_dp=""; __cd_dc=""
       zstat -A __cd_dm +device -- "$__cd_mp" 2>/dev/null; zstat -A __cd_dp +device -- "${__cd_mp%/*}" 2>/dev/null
       zstat -A __cd_dc +device -- "$EXTERNAL_CACHE" 2>/dev/null
       if [ -z "$__cd_dm" ] || [ "$__cd_dm" = "$__cd_dp" ] || [ "$__cd_dc" != "$__cd_dm" ]; then return 1; fi
-    else
+    elif [ "$__cd_seen" != 1 ]; then
       [ -d "$__cd_mp/.fseventsd" ] && [ ! -L "$__cd_mp/.fseventsd" ] || return 1
-    fi
-  fi
+    fi ;;
+  esac
+  __cd_id_ok "$EXTERNAL_CACHE/.clean-development-volume" || return 1
+  if [ "$__cd_write" = 1 ] && [ "$__cd_seen" != 1 ]; then __cd_probe "$EXTERNAL_CACHE/.clean-development-probe" || return 1; fi
   return 0
 }
 if __cd_ext_ok; then __cd_mode=external; __cd_root="$EXTERNAL_CACHE"; else __cd_mode=internal; __cd_root="$INTERNAL_ROOT"; fi
@@ -282,50 +340,70 @@ if __cd_ext_ok; then __cd_mode=external; __cd_root="$EXTERNAL_CACHE"; else __cd_
 __cd_stamp="$__cd_mode|$__cd_root|$__cd_key"
 __cd_keep=0
 if [ "${CLEAN_DEV_STAMP:-}" = "$__cd_stamp" ]; then __cd_keep=1; fi
-# Create routed folders only under the selected root; host-managed locations stay untouched.
-__cd_ensure_dir() {
-  if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ]; then
-    case "$1" in "$__cd_root"|"$__cd_root"/*) [ -d "$1" ] || mkdir -p "$1" 2>/dev/null || : ;; esac
+# __cd_want NAME: note NAME when its folder is missing, for the one mkdir below. A matching stamp means that the parent
+# shell has made this check for the same folders, so a nested shell does not repeat it on the drive.
+__cd_new=''
+__cd_want() {
+  if [ "$__cd_write" = 1 ] && [ "$__cd_keep" = 0 ]; then
+    eval "__cd_cur=\$$1"
+    [ -d "$__cd_cur" ] || __cd_new="$__cd_new$1 "
   fi
   return 0
 }
-# __cd_route NAME VALUE: export NAME=VALUE, except inside an already-routed tree (same stamp) where a non-empty
-# inherited NAME is kept.
+# __cd_route NAME VALUE [nofolder]: export NAME=VALUE, except inside an already-routed tree (same stamp) where a non-empty
+# inherited NAME is kept, and have the folder created unless the caller says otherwise.
 __cd_route() {
   __cd_cur=""
   if [ "$__cd_keep" = 1 ]; then eval "__cd_cur=\${$1:-}"; fi
   if [ -z "$__cd_cur" ]; then __cd_cur="$2"; fi
   eval "$1=\$__cd_cur; export $1"
-  __cd_ensure_dir "$__cd_cur"
+  [ "${3:-}" = nofolder ] || __cd_want "$1"
+}
+# __cd_mkdirs: create the noted folders with one mkdir, private to the user as the installer makes them. The tools create
+#   what is still missing or say why they cannot, so a failure stops nothing here.
+__cd_mkdirs() {
+  set --
+  while [ -n "$__cd_new" ]; do
+    __cd_name="${__cd_new%% *}"; __cd_new="${__cd_new#* }"
+    eval "__cd_p=\$$__cd_name"
+    if [ "$#" = 0 ]; then set -- "$__cd_p"; else set -- "$@" "$__cd_p"; fi
+  done
+  [ "$#" -gt 0 ] || return 0
+  (umask 077; mkdir -p "$@") 2>/dev/null && return 0
+  case $- in *i*) ;; *) return 0 ;; esac
+  for __cd_p in "$@"; do
+    case "${__cd_tmp:-}" in "$__cd_p"|"$__cd_p"/*) continue ;; esac  # agent scratch has a message of its own
+    if [ ! -d "$__cd_p" ]; then
+      printf 'env.zsh: could not create the cache folder %s; to list all folders with a problem, run: clean-development report --check\n' "$__cd_p" >&2
+      break
+    fi
+  done
+  return 0
 }
 CLEAN_DEV_MODE="$__cd_mode"; CLEAN_DEV_STAMP="$__cd_stamp"
-# Work root. With DEV_EXTERNAL configured: DEV_EXTERNAL/work in external mode, otherwise ~/dev/work; without it (1.0
-# rule): LAB_ROOT's parent below the mounted volume, then EXTERNAL_ROOT, then ~/dev/machine. A candidate is used only
-# when it and every component below its anchor (the mount point, or HOME) is a real directory, not a symlink, and the
-# candidate is writable; a missing work folder is created first when its parent qualifies (in inspection mode it is
-# taken as it would be created). With no usable candidate (either rule), CLEAN_DEV_WORK is unset.
+# Work root. A candidate is used only when it and every component below its anchor (the mount point, or HOME) is a real
+# directory, not a symlink, and the candidate is writable; a missing work folder is created first when its parent
+# qualifies (a shell that writes nothing takes it as it would be created). With no usable candidate, CLEAN_DEV_WORK is unset.
 # __cd_pickwork ANCHOR PARENT LEAF: set __cd_work to PARENT/LEAF when it qualifies.
 __cd_pickwork() {
   __cd_wdir "$1" "$2" || return 1
   if [ ! -e "$2/$3" ] && [ ! -L "$2/$3" ]; then
-    if [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ]; then __cd_work="$2/$3"; return 0; fi
+    if [ "$__cd_write" != 1 ]; then __cd_work="$2/$3"; return 0; fi
     mkdir "$2/$3" 2>/dev/null || :
   fi
   __cd_wdir "$1" "$2/$3" || return 1
   __cd_work="$2/$3"
 }
 __cd_work=""
-case "$__cd_defined" in *'|DEV_EXTERNAL|'*) [ "$__cd_conf_ok" = 1 ] && __cd_newwork=1 || __cd_newwork=0 ;; *) __cd_newwork=0 ;; esac
-if [ "$__cd_newwork" = 1 ]; then
-  if [ "$__cd_mode" = external ]; then __cd_pickwork "$__cd_mp" "$DEV_EXTERNAL" work || __cd_work=""; fi
-  if [ -z "$__cd_work" ]; then __cd_pickwork "$HOME" "$DEV" work || __cd_work=""; fi
-else
-  if [ "$__cd_mode" = external ]; then
-    case "${LAB_ROOT%/*}" in "$__cd_mp"/*) __cd_wdir "$__cd_mp" "${LAB_ROOT%/*}" && __cd_work="${LAB_ROOT%/*}" ;; esac
-    if [ -z "$__cd_work" ] && __cd_wdir "$__cd_mp" "$EXTERNAL_ROOT"; then __cd_work="$EXTERNAL_ROOT"; fi
-  fi
-  if [ -z "$__cd_work" ] && __cd_wdir "$HOME" "$DEVMACHINE"; then __cd_work="$DEVMACHINE"; fi
+if [ "$__cd_mode" = external ]; then
+  case "$__cd_defined" in
+    *'|DEV_EXTERNAL|'*) __cd_pickwork "$__cd_mp" "$DEV_EXTERNAL" work || : ;;
+    *)
+      case "${LAB_ROOT%/*}" in "$__cd_mp"/*) __cd_wdir "$__cd_mp" "${LAB_ROOT%/*}" && __cd_work="${LAB_ROOT%/*}" ;; esac
+      if [ -z "$__cd_work" ] && __cd_wdir "$__cd_mp" "$EXTERNAL_ROOT"; then __cd_work="$EXTERNAL_ROOT"; fi ;;
+  esac
 fi
+if [ -z "$__cd_work" ]; then __cd_pickwork "$HOME" "$DEV" work || :; fi
 if [ -n "$__cd_work" ]; then CLEAN_DEV_WORK="$__cd_work"; export CLEAN_DEV_WORK; else unset CLEAN_DEV_WORK; fi
 export CLEAN_DEV_MODE CLEAN_DEV_STAMP DEV_EXTERNAL
 # Layout folder variables (always the configured paths, whether or not the folder exists or the drive is mounted).
@@ -354,21 +432,16 @@ if [ -n "$__cd_key" ]; then
   CLEAN_DEV_SCRATCH="$__cd_root/scratch/$__cd_key"
   CLEAN_DEV_BUILDS="$__cd_root/builds/$__cd_key"
   export CLEAN_DEV_SCRATCH CLEAN_DEV_BUILDS
-  __cd_ensure_dir "$CLEAN_DEV_BUILDS"
-  if [ ! -d "$CLEAN_DEV_SCRATCH/tmp" ] && [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ]; then
-    (umask 077; mkdir -p "$CLEAN_DEV_SCRATCH/tmp") 2>/dev/null || :
-  fi
-  if [ -d "$CLEAN_DEV_SCRATCH/tmp" ] || [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ]; then
-    TMPDIR="$CLEAN_DEV_SCRATCH/tmp"; export TMPDIR
-  else
-    case $- in *i*) printf 'env.zsh: could not create agent scratch %s; TMPDIR left unchanged\n' "$CLEAN_DEV_SCRATCH/tmp" >&2 ;; esac
-  fi
+  __cd_want CLEAN_DEV_BUILDS
+  # The one folder that every shell checks: without it a command has no TMPDIR. TMPDIR itself is set once it exists.
+  __cd_tmp="$CLEAN_DEV_SCRATCH/tmp"
+  if [ "$__cd_write" = 1 ] && [ ! -d "$__cd_tmp" ]; then __cd_new="${__cd_new}__cd_tmp "; fi
   __cd_route CLEAN_DEVELOPMENT_SCRATCH_ROOT "$CLEAN_DEV_SCRATCH"
 else
   unset CLEAN_DEV_SCRATCH
   __cd_route CLEAN_DEV_BUILDS "$__cd_root/builds/shell"
   # Terminal shells keep the macOS per-user TMPDIR. Repair an inherited TMPDIR that is missing, on removable media or
-  # an agent scratch path (the GUI domain used to carry an external-volume cache path).
+  # an agent scratch path.
   case "${TMPDIR:-}" in
     '') __cd_fix_tmp=1 ;;
     /Volumes/*|"$DEV/cache"|"$DEV/cache/"*|"$INTERNAL_ROOT/scratch"|"$INTERNAL_ROOT/scratch/"*|"$EXTERNAL_CACHE/scratch"|"$EXTERNAL_CACHE/scratch/"*) __cd_fix_tmp=1 ;;
@@ -386,11 +459,13 @@ __cd_route CLEAN_DEVELOPMENT_ROOT "$__cd_root"
 __cd_route CLEAN_DEVELOPMENT_CACHE_ROOT "$__cd_root/deps"
 __cd_route CLEAN_DEVELOPMENT_BUILD_ROOT "$__cd_root/builds"
 # These four are policy paths, not cache routes: they follow storage.conf on every source, whatever the stamp says.
-export DEVDRIVE="/Volumes/$EXTERNAL_VOLUME/dev"
+# DEVDRIVE, DEV_CACHE_VOLUME and DEVLIBRARY are deprecated: use DEV_EXTERNAL and DEVCACHE. A script that still needs them
+# can set them in env.private.zsh.
+export DEVDRIVE="$DEV_EXTERNAL"
 export DEV_CACHE_VOLUME="/Volumes/$EXTERNAL_VOLUME"
 export DEVLAB="$LAB_ROOT"
 export DEVMODELS="$MODELS_ROOT"
-__cd_route DEVLIBRARY "$__cd_root/deps/library"
+__cd_route DEVLIBRARY "$__cd_root/deps/library" nofolder
 __cd_route XCODE_DERIVED_DATA_PATH "$__cd_root/builds/DerivedData"
 __cd_route SWIFTPM_SHARED_CACHE "$__cd_root/deps/swiftpm"
 __cd_route CLANG_MODULE_CACHE_PATH "$__cd_root/deps/clang-modules"
@@ -418,23 +493,16 @@ __cd_route NUGET_PACKAGES "$__cd_root/deps/nuget"
 __cd_route PYTHONPYCACHEPREFIX "$__cd_root/deps/pycache"
 __cd_route PLAYWRIGHT_BROWSERS_PATH "$__cd_root/deps/playwright"
 
-# ---- PATH: expose the installed Clean Development command; preserve host toolchain and application paths. -----------
-__cd_path_front() {
-  __np=""
-  for __e in "$@"; do
-    [ -n "$__e" ] || continue
-    case ":$__np:" in *":$__e:"*) ;; *) __np="${__np:+$__np:}$__e" ;; esac
-  done
-  __old="${PATH:-}"
-  while [ -n "$__old" ]; do
-    case $__old in *:*) __e="${__old%%:*}"; __old="${__old#*:}" ;; *) __e="$__old"; __old="" ;; esac
-    [ -n "$__e" ] || continue
-    case "$__e" in "$HOME/Library/Application Support/clean-development/bin") continue ;; esac
-    case ":$__np:" in *":$__e:"*) ;; *) __np="${__np:+$__np:}$__e" ;; esac
-  done
-  PATH="$__np"
-  unset __np __old __e
-}
+__cd_mkdirs
+if [ -n "$__cd_key" ]; then
+  # A TMPDIR that does not exist breaks every command that needs one, so it is set for an existing folder only.
+  if [ -d "$__cd_tmp" ] || [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ]; then TMPDIR="$__cd_tmp"; export TMPDIR
+  else
+    case $- in *i*) printf 'env.zsh: the agent scratch folder %s is missing and could not be created; TMPDIR left unchanged\n' "$__cd_tmp" >&2 ;; esac
+  fi
+fi
+
+# ---- PATH and private settings -----------------------------------------------------------------------------------
 __cd_path_front "$DEVMACHINE/bin"
 export PATH
 
@@ -447,10 +515,12 @@ if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ];
 # The policy values end here; the names go back to the host.
 unset STORAGE_CONF_VERSION
 __cd_host restore
-unset -f __cd_host __cd_ensure_dir __cd_route __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad __cd_plain __cd_wdir __cd_pickwork
+unset -f __cd_host __cd_want __cd_route __cd_mkdirs __cd_id_ok __cd_probe __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad \
+  __cd_plain __cd_wdir __cd_pickwork
 unset __cd_conf_ok __cd_p __cd_id __cd_idbad __cd_h __cd_key __cd_pre __cd_tail __cd_mode __cd_root __cd_mp __cd_dm __cd_dp __cd_dc \
-  __cd_stamp __cd_keep __cd_cur __cd_fix_tmp __cd_defined __cd_line __cd_k __cd_v __cd_expand __cd_rest __cd_result __cd_name __cd_repl __cd_cache __cd_work __cd_lab_parent \
-  __cd_lay __cd_ln __cd_lr __cd_lc __cd_lv __cd_lw __cd_lb __cd_item __cd_newwork __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
+  __cd_stamp __cd_keep __cd_cur __cd_fix_tmp __cd_defined __cd_line __cd_k __cd_v __cd_expand __cd_rest __cd_result __cd_name __cd_repl \
+  __cd_cache __cd_work __cd_write __cd_ws __cd_seen __cd_new __cd_tmp __cd_lay __cd_ln __cd_lr __cd_lc __cd_lv __cd_lw __cd_lb __cd_item \
+  __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
 
 # Marker: this file ran to the end in this process (not fed to launchd).
 export DEV_ENV_LOADED=1

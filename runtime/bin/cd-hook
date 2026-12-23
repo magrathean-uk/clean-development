@@ -1,15 +1,7 @@
 #!/bin/sh
-# clean-development 0.8.0 hook launcher: cd-hook <session-start|stop|session-end> <claude|codex>
-# Finds Node from the installer, standard user installs or PATH. A missing runtime never fails the calling session.
+# Hook entry of this release: cd-hook <session-start|stop|session-end> <claude|codex>. The launcher beside it finds Node.
+# A missing Node or runtime never fails the calling session. The installed hook shim takes a release for complete only if
+# this file is there, so it stays.
 case "${1:-}" in stop|session-end) exit 0 ;; esac
-rt="${0%/bin/cd-hook}"
-node_ok() {
-  [ -x "$1" ] && "$1" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major < 20 || (major === 20 && minor < 12) ? 1 : 0)' >/dev/null 2>&1
-}
-for n in "${CLEAN_DEV_NODE:-}" "$HOME/dev/machine/toolchains/node/current/bin/node" "$HOME/.local/bin/node" /opt/homebrew/bin/node /usr/local/bin/node; do
-  if [ -n "$n" ] && node_ok "$n"; then exec "$n" "$rt/bin/cd-hook.mjs" "$@"; fi
-done
-node=$(command -v node 2>/dev/null || true)
-if [ -n "$node" ] && node_ok "$node"; then exec "$node" "$rt/bin/cd-hook.mjs" "$@"; fi
-echo "clean-development hook: Node.js 20.12 or later not found; set CLEAN_DEV_NODE or install Node on PATH" >&2
+/bin/sh "${0%/cd-hook}/clean-development" hook "$@" || :
 exit 0
