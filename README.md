@@ -27,10 +27,10 @@ git clone https://github.com/magrathean-uk/clean-development.git
 cd clean-development
 ./install.sh --dry-run --config   # preview
 ./install.sh --config             # install the runtime and environment files
-clean-development version
+"$HOME/dev/machine/bin/clean-development" version
 ```
 
-The installer keeps a rollback record, so an install can be undone. Source `env.zsh` from your shell startup file as described in [usage](docs/usage.md).
+The installer keeps a rollback record, so an install can be undone. Source `env.zsh` from your shell startup file as described in [usage](docs/usage.md), then open a new shell to run `clean-development` without the full path.
 
 ## Features
 
