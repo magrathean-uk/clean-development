@@ -1,7 +1,7 @@
 {
   "name": "clean-development",
   "version": "2026.12.0",
-  "description": "Storage routing and safe session cleanup for configured development workstations. Hook setup is separate from plugin installation.",
+  "description": "Storage routing, a read-only report and approved, Trash-only cleanup for macOS development workstations. Hook setup is separate from plugin installation.",
   "author": {
     "name": "MAGRATHEAN UK LTD",
     "url": "https://github.com/magrathean-uk"
