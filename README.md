@@ -1,6 +1,6 @@
 <h1 align="center">Clean Development</h1>
 
-<p align="center">Routes development caches and scratch files to configured storage, and moves finished worktrees and jobs to the Trash after you approve.</p>
+<p align="center">Routes development caches and agent scratch files to configured storage, exports folders for build output, and moves finished worktrees and jobs to the Trash after you approve.</p>
 
 <p align="center">
   <a href="https://github.com/magrathean-uk/clean-development/tree/main/docs">Documentation</a> ·
@@ -53,7 +53,7 @@ The installer keeps a rollback record, so an install can be [undone](docs/instal
 
 ## Features
 
-- Routes download and compiler caches by `storage.conf`: to the external volume when it is mounted and its cache folder is writable, to the internal root otherwise. Build folders move only when you point a build at `$CLEAN_DEV_BUILDS` or `$XCODE_DERIVED_DATA_PATH`.
+- Routes download and compiler caches by `storage.conf`: to the external volume when it is mounted and its cache folder is writable, to the internal root otherwise. Build folders move only when you point `xcodebuild`, `swift build` or `cargo` at them; see [which tools move](docs/usage.md#which-tools-move).
 - `clean-development report` prints free space, storage sizes and routing problems; `report --check` checks routing without measuring.
 - `clean-development cleanup` lists clean merged Git worktrees and finished jobs in the tool's work folder and, with `--project`, build or dependency folders that the project declares and that lie in a cache root. It moves nothing; `cleanup --apply <id>` moves the approved items to the Trash. Everything else in shared caches and session scratch is never offered.
 - `clean-development layout --check` compares the development folders with the layout in `storage.conf`.

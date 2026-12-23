@@ -4,7 +4,7 @@ Runtime requirements, install, rollback, storage and cleanup behaviour, and the 
 
 ## Requirements
 
-Clean Development routes development caches and scratch files to configured storage, and moves finished worktrees and jobs to the Trash after you approve. It is designed for macOS workstations using Claude Code or Codex. OpenCode can use the environment routing.
+Clean Development routes development caches and agent scratch files to configured storage, exports folders for build output, and moves finished worktrees and jobs to the Trash after you approve. It is designed for macOS workstations using Claude Code or Codex. OpenCode can use the environment routing.
 
 It has three parts: `env.zsh` routing, the `report`, `cleanup`, `layout` and `lanes` commands, and a SessionStart hook that prints one context line. Nothing runs at the end of a session and nothing deletes files: cleanup only moves approved items to the volume Trash.
 
@@ -21,22 +21,41 @@ See the [install-and-undo walkthrough](install-and-undo.md) for a short example 
 
 ## What it does
 
-- Routes cache, build and scratch locations according to `machine/storage.conf`. The external volume is used when it is mounted and its cache directory is writable; otherwise the internal root is used, and dependency caches still go there. Build folders move only when you point a build at the routed location, for example:
-  - Xcode: `xcodebuild -derivedDataPath "$XCODE_DERIVED_DATA_PATH" …`
-  - Swift packages: `swift build --scratch-path "$CLEAN_DEV_BUILDS/<name>"`
-  - Cargo: `CARGO_TARGET_DIR="$CLEAN_DEV_BUILDS/<name>" cargo build`
+- Chooses cache, build and scratch locations according to `machine/storage.conf`. The external volume is used when it is mounted and its cache directory is writable; otherwise the internal root is used. Caches move by themselves, but some build tools need a flag; see [Which tools move](#which-tools-move).
 - `clean-development report` prints free space, storage sizes and routing problems. Size measurements share a 10-second time budget. If a measurement runs out of time, the report names its path and marks the size incomplete. Set `CLEAN_DEV_REPORT_BUDGET_S` to choose another budget. A blocked filesystem call can outlast it. `report --check` checks routing without measuring storage.
-- `clean-development cleanup` lists what could be cleared and never changes anything. `cleanup --apply <id>` moves the approved items to the Trash.
+- `clean-development cleanup` lists clean merged worktrees, finished jobs and, with `--project DIR`, the build or dependency folders that project declares inside a cache root. Other shared caches are never offered. The list never changes anything. `cleanup --apply <id>` moves the approved items to the Trash.
 - `clean-development layout --check` compares `~/dev` and the external dev root with the layout in `storage.conf`. It reports unknown entries, misplaced Git repositories, oversized records, idle work and README drift. `layout --write-readmes` refreshes managed READMEs and preserves existing edits. If a README needs to be replaced deliberately, first move it aside so you can recover it.
 - `clean-development lanes` prints the project's declared work lanes (which host kind, `linux`, `windows` or `mac`, runs each check) with the command line for this machine; `lanes --check` exits 1 when a project declares none. Declare them in the optional `lanes` object of `.clean-development.json`: `"lanes": {"test": {"host": "linux", "cmd": "cargo test"}}`; a `mac` lane needs a `reason`. Runner prefixes belong to the machine, not the project: `~/.config/clean-development/runners.json` (or under `$XDG_CONFIG_HOME`) maps each host to prefixes, for example `{"linux": ["linux-run {project} -- bash -c {cmd}"], "windows": ["win-run {project} -- {cmd}"]}`. `{project}` becomes the directory name limited to `[A-Za-z0-9._-]`; `{cmd}` becomes the lane command as one quoted shell word, so the local shell never interprets it (a prefix without `{cmd}` gets it appended); later prefixes are fallbacks. End a prefix's own options with `--` where the runner supports it, as in these examples, so that the lane command cannot be read as an option. Every printed line starts with `cd <project directory> &&`. A lane's `cmd` is code that runs on the host you choose. Nothing is executed; without a runners file the bare line is `cd <dir> && <cmd>`. An invalid `lanes` block does not affect cleanup declarations.
 - The SessionStart hook prints one line: mode, root, free space, a layout note when the quick layout checks find something, and for a project with a `.clean-development.json` a `lanes: linux N, windows N, mac N` (or `none declared`) segment.
 
+### Which tools move
+
+These follow the exported variables by themselves:
+
+- package downloads: Homebrew, npm, pnpm, Yarn Classic, Bun, uv, pip, NuGet and Go modules
+- compiler caches: the Go build cache, Clang's default module cache and Python bytecode
+- models and browsers: the Hugging Face hub and assets caches, Torch and Playwright
+- any other tool that follows `XDG_CACHE_HOME`
+
+Build folders do not move by themselves. `xcodebuild`, `swift build` and `cargo` keep their usual output folders unless you pass one. Use a separate subfolder for each project:
+
+```sh
+xcodebuild -scheme MyApp -derivedDataPath "$XCODE_DERIVED_DATA_PATH/MyApp" build
+swift build --scratch-path "$CLEAN_DEV_BUILDS/my-package/swift" --cache-path "$SWIFTPM_SHARED_CACHE"
+cargo build --target-dir "$CLEAN_DEV_BUILDS/my-crate/cargo"
+```
+
+`$CLEAN_DEV_BUILDS` is different for each agent session, so a new session starts with an empty build folder there.
+
 ## Before you install
 
-- Edit `machine/storage.conf` in the checkout. The sample looks for a volume called `External`: set `EXTERNAL_VOLUME`, `EXTERNAL_ROOT`, `LAB_ROOT` and `MODELS_ROOT` to match your drive. When the drive is absent, everything goes to the internal root. After the install, `~/dev/machine/storage.conf` is the file to edit.
+- Edit `machine/storage.conf` in the checkout. The sample looks for a volume called `External`: set `EXTERNAL_VOLUME`, `EXTERNAL_ROOT`, `LAB_ROOT` and `MODELS_ROOT` to match your drive. When the drive is absent, caches, builds and agent scratch go to the internal root; `LAB_ROOT` and `MODELS_ROOT` stay as you set them. After the install, `~/dev/machine/storage.conf` is the file to edit.
 - Use an encrypted APFS volume with ownership enabled as the external drive, because caches and the temporary files of agent shells live on it.
-- Existing caches are not moved or linked, so the first builds and downloads start empty. The table "Routing exports" in [CONTRACT.md](../CONTRACT.md#routing-exports) lists the routed locations.
+- Existing downloads stay where they are. Nothing is moved, linked or deleted, so the first builds and downloads start empty. The largest are usually `~/.cache/huggingface/hub`, `~/.cache/torch` and `~/Library/Caches/ms-playwright`. The table "Routing exports" in [CONTRACT.md](../CONTRACT.md#routing-exports) lists the new locations.
+- To avoid a repeat download, source the file in one shell, copy the contents of the old folder into `$HF_HUB_CACHE`, `$TORCH_HOME` or `$PLAYWRIGHT_BROWSERS_PATH`, and check that the tool finds them before you remove the old copy.
+- The external and internal roots are separate. Something downloaded while the drive is connected is downloaded again if you need it while the drive is away.
 - Put a personal value for a routed variable after the source line in your startup file, or in `~/dev/machine/env.private.zsh`. The first load of `env.zsh` replaces a value set earlier. `report --check` reports a cache variable that points outside the selected root.
+- If `HF_HOME` is not set, Hugging Face tools derive it from `XDG_CACHE_HOME`, so they look for a saved login in the new cache folder. To keep using the existing login, put `export HF_HOME="$HOME/.cache/huggingface"` before the source line.
 
 ## Install
 
@@ -56,9 +75,9 @@ Codex may hold back a new or changed hook until you have reviewed it. After an i
 
 If the installer says that it cannot verify the owner of an old `install.lock`, make sure that no installer is running, move `~/dev/machine/state/clean-development/install.lock` to the Trash and run the command again.
 
-The environment file routes `XDG_CACHE_HOME` and leaves your locale, XDG config, data and state locations, installed toolchain homes, Ollama models, VM homes, Docker config and telemetry preferences unchanged. `HF_HOME` stays with the host because it may hold credentials. `HF_HUB_CACHE`, `HF_ASSETS_CACHE`, `TORCH_HOME` and `PLAYWRIGHT_BROWSERS_PATH` are routed, so models and browsers that you downloaded earlier are not found there. `CARGO_HOME` and `RUSTUP_HOME` remain host-managed.
+The environment file routes `XDG_CACHE_HOME` and the tool caches listed in [Which tools move](#which-tools-move). That includes model and browser downloads: `HF_HUB_CACHE`, `HF_ASSETS_CACHE`, `TORCH_HOME` and `PLAYWRIGHT_BROWSERS_PATH`. It leaves your locale, XDG config, data and state locations, installed toolchain homes, Ollama models, VM homes, Docker config and telemetry preferences unchanged, and does not move files under `MODELS_ROOT`. It does not set `HF_HOME`, which may hold credentials. `CARGO_HOME` and `RUSTUP_HOME` remain host-managed.
 
-Source `~/dev/machine/env.zsh` from the startup file your shell loads (`~/.zshenv` for zsh, `~/.bash_profile` or `~/.bashrc` for Bash):
+Read [Before you install](#before-you-install) first. Then source `~/dev/machine/env.zsh` from the startup file your shell loads (`~/.zshenv` for zsh, `~/.bash_profile` or `~/.bashrc` for Bash):
 
 ```sh
 [ -r "$HOME/dev/machine/env.zsh" ] && . "$HOME/dev/machine/env.zsh"
@@ -101,7 +120,7 @@ The active `storage.conf` sets the external volume, the internal fallback, the f
 
 - Worktrees in `$CLEAN_DEV_WORK/worktrees/<repo>/<task>`. Create one with `git worktree add "$CLEAN_DEV_WORK/worktrees/<repo>/<task>" -b <branch>`.
 - Jobs in `$CLEAN_DEV_WORK/jobs/<repo>/<task>`. Put the `.done` file in the task folder; in the `<repo>` folder it marks all of that folder as finished.
-- Primary checkouts in `$HOME/dev/source` and in the folders of `~/dev` listed in `DEV_REPO_DIRS`. They decide which worktrees and jobs may be offered and are never offered themselves.
+- Primary checkouts in the `source` folder of `~/dev` and in the folders listed in `DEV_REPO_DIRS`. They decide which worktrees and jobs may be offered and are never offered themselves.
 
 It previews clean, merged Git worktrees with a primary checkout in those repository folders. A branch that was merged by squash or rebase does not count as merged, because its own commits are not in the default branch. It also previews completed job folders that carry `.done` and have unambiguous ownership. `--project DIR` limits the preview to that project's worktrees and jobs and adds build or dependency folders it validly declares. A declared folder is offered only when it resolves into a configured cache root, for example through a symbolic link; a plain `node_modules` or `target` inside the repository is not. If the primary checkout is outside the repository folders, pass the primary checkout as `DIR`. An invalid or opted-out project supplies no move authority, and another project's claim can block a move. Unclaimed cache and scratch folders are ineligible even after long periods of inactivity. The preview honours layout keep folders, `.clean-development-keep`, the active shell's paths and the 24-hour minimum age. It ends with `list: <id>` when complete. Generate a new preview after upgrading.
 
