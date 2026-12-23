@@ -26,6 +26,7 @@ function options(args, booleans, values = [], allowDir = false) {
     const arg = args[i];
     if (booleans.includes(arg)) out[arg] = true;
     else if (values.includes(arg)) {
+      if (out[arg] !== undefined) throw new Error(`${arg} given more than once`);
       if (!args[i + 1] || args[i + 1].startsWith("-")) throw new Error(`${arg} needs a value`);
       out[arg] = args[++i];
     } else if (arg === "--" && allowDir) { out.positional.push(...args.slice(i + 1)); break; }
