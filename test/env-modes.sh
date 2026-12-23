@@ -105,6 +105,21 @@ for sh in zsh bash; do
   ok R.$sh.blocked "$(z DEV_STORAGE_VOLUME_TEST=absent TMPDIR="$DEF" $run 'set -e; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$([ -d "$npm_config_cache" ] && printf directory || printf blocked)"' 2>/dev/null)" '1|blocked'
   rm "$INT/deps/npm"
   ok R.$sh.retry "$(z DEV_STORAGE_VOLUME_TEST=absent TMPDIR="$DEF" $run '[ -d "$npm_config_cache" ] && printf directory' 2>/dev/null)" directory
+  # An agent scratch folder that cannot be created leaves TMPDIR as it was, also under set -e.
+  mkdir -p "$INT/scratch"
+  : > "$INT/scratch/$KEY"
+  ok R.$sh.blockedscratch "$(z DEV_STORAGE_VOLUME_TEST=absent CLAUDE_CODE_SESSION_ID=$SID TMPDIR="$sim" $run 'unset DEV_ENV_LOADED; set -e; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$TMPDIR"' 2>/dev/null)" "1|$sim"
+  rm "$INT/scratch/$KEY"
+  # A private file whose last command fails does not end a set -e shell.
+  printf '%s\n' 'export PRIVATE_RAN=1' '[ -d "$HOME/missing" ] && export PRIVATE_DIR="$HOME/missing"' > "$H/dev/machine/env.private.zsh"
+  ok R.$sh.privatefails "$(z $run 'unset DEV_ENV_LOADED PRIVATE_RAN; set -e; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$PRIVATE_RAN"' 2>/dev/null)" '1|1'
+  [[ $sh == zsh ]] && ok R.zsh.privatefails-option "$(z /bin/zsh -f -e -c '. "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$PRIVATE_RAN"' 2>/dev/null)" '1|1'
+  rm "$H/dev/machine/env.private.zsh"
+  # A shell that sources the file again after a policy edit gets the new lab and model folders.
+  cp "$H/dev/machine/storage.conf" "$sim/storage.conf.reload.bak"
+  sed -e "s#^LAB_ROOT=.*#LAB_ROOT=$V/dev/lab2#" -e "s#^MODELS_ROOT=.*#MODELS_ROOT=$V/models2#" "$sim/storage.conf.reload.bak" > "$sim/storage.conf.reload"
+  ok R.$sh.policyreload "$(z CHANGED="$sim/storage.conf.reload" $run '. "$HOME/dev/machine/env.zsh"; printf "%s|%s|" "$DEVLAB" "$DEVMODELS"; cp "$CHANGED" "$HOME/dev/machine/storage.conf"; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEVLAB" "$DEVMODELS"' 2>/dev/null)" "$V/dev/lab|$V/models|$V/dev/lab2|$V/models2"
+  cp "$sim/storage.conf.reload.bak" "$H/dev/machine/storage.conf"
 done
 # Terminal TMPDIR unset or empty is repaired to the macOS default in both modes and shells.
 for mode in present absent; do
@@ -249,6 +264,22 @@ ok U.strictzsh-fseventsd "$(get CLEAN_DEV_MODE DEV_STORAGE_VOLUME_TEST=strict)" 
 rmdir "$V/.fseventsd"; ln -s "$sim" "$V/.fseventsd"
 ok U.strictbash-linked "$(bmode DEV_STORAGE_VOLUME_TEST=strict)" internal
 rm "$V/.fseventsd"
+# A zstat function takes precedence over the builtin, so zsh sees a mounted drive: the mount point is device 2 and its
+#   parent device 1. The cache must be on the mount point's device.
+zdevices() {
+  z DEV_STORAGE_VOLUME_TEST=strict /bin/zsh -f -c '
+    volume="$1"; cacheDevice="$2"
+    zstat() {
+      case "$5" in
+        "$volume") eval "$2=2" ;;
+        "${volume%/*}") eval "$2=1" ;;
+        "$volume/dev/cache") eval "$2=\$cacheDevice" ;;
+      esac
+    }
+    . "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' fixture "$V" "$1" 2>/dev/null
+}
+ok U.strictzsh-mounted "$(zdevices 2)" external
+ok U.strictzsh-thirddevice "$(zdevices 3)" internal
 # A redirected cache component routes internal in both shells, as the runtime refuses it.
 mv "$V/dev/cache" "$sim/real-cache"; ln -s "$sim/real-cache" "$V/dev/cache"
 ok U.linkedcache-zsh "$(get CLEAN_DEV_MODE)" internal

@@ -335,7 +335,7 @@ if [ -n "$__cd_key" ]; then
   export CLEAN_DEV_SCRATCH CLEAN_DEV_BUILDS
   __cd_ensure_dir "$CLEAN_DEV_BUILDS"
   if [ ! -d "$CLEAN_DEV_SCRATCH/tmp" ] && [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ]; then
-    (umask 077; mkdir -p "$CLEAN_DEV_SCRATCH/tmp") 2>/dev/null
+    (umask 077; mkdir -p "$CLEAN_DEV_SCRATCH/tmp") 2>/dev/null || :
   fi
   if [ -d "$CLEAN_DEV_SCRATCH/tmp" ] || [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ]; then
     TMPDIR="$CLEAN_DEV_SCRATCH/tmp"; export TMPDIR
@@ -364,10 +364,11 @@ fi
 __cd_route CLEAN_DEVELOPMENT_ROOT "$__cd_root"
 __cd_route CLEAN_DEVELOPMENT_CACHE_ROOT "$__cd_root/deps"
 __cd_route CLEAN_DEVELOPMENT_BUILD_ROOT "$__cd_root/builds"
-__cd_route DEVDRIVE "/Volumes/$EXTERNAL_VOLUME/dev"
-__cd_route DEV_CACHE_VOLUME "/Volumes/$EXTERNAL_VOLUME"
-__cd_route DEVLAB "$LAB_ROOT"
-__cd_route DEVMODELS "$MODELS_ROOT"
+# These four are policy paths, not cache routes: they follow storage.conf on every source, whatever the stamp says.
+export DEVDRIVE="/Volumes/$EXTERNAL_VOLUME/dev"
+export DEV_CACHE_VOLUME="/Volumes/$EXTERNAL_VOLUME"
+export DEVLAB="$LAB_ROOT"
+export DEVMODELS="$MODELS_ROOT"
 __cd_route DEVLIBRARY "$__cd_root/deps/library"
 __cd_route XCODE_DERIVED_DATA_PATH "$__cd_root/builds/DerivedData"
 __cd_route SWIFTPM_SHARED_CACHE "$__cd_root/deps/swiftpm"
@@ -417,7 +418,9 @@ __cd_path_front "$DEVMACHINE/bin"
 export PATH
 
 # Optional host-specific settings are trusted shell code. Inspection mode must remain read-only and side-effect free.
-if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then . "$DEVMACHINE/env.private.zsh"; fi
+# "|| :" keeps a last line such as "[ -d DIR ] && export X=DIR" from ending a shell that runs with set -e. Known limit:
+#   Bash 3.2 still ends such a shell when a plain command inside the file fails.
+if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then . "$DEVMACHINE/env.private.zsh" || :; fi
 
 unset -f __cd_ensure_dir __cd_route __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad __cd_plain __cd_wdir __cd_pickwork
 unset __cd_conf_ok __cd_p __cd_id __cd_idbad __cd_h __cd_key __cd_pre __cd_tail __cd_mode __cd_root __cd_mp __cd_dm __cd_dp __cd_dc \
