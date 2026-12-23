@@ -6,9 +6,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { cli, layoutSim, mk, plugin, sim } from "./helpers.mjs";
 import { loadConf } from "../runtime/lib/conf.mjs";
-import { detect, workRoot } from "../runtime/lib/storage.mjs";
-import { context } from "../runtime/lib/report.mjs";
-import { cleanup, applyCleanup } from "../runtime/lib/cleanup.mjs";
+import { context, detect, workRoot } from "../runtime/lib/storage.mjs";
+import { cleanup } from "../runtime/lib/cleanup.mjs";
+import { applyCleanup } from "../runtime/lib/apply.mjs";
 import { checkLayout } from "../runtime/lib/layout.mjs";
 
 const DAY = 86400000;

@@ -6,17 +6,20 @@ import { fileURLToPath } from "node:url";
 
 export const plugin = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const runtime = path.join(plugin, "runtime");
-const privateMarker = path.join(path.dirname(plugin), "machine", "env.private.zsh");
-export const privateSourceEnabled = process.env.CLEAN_DEV_TEST_PRIVATE_SOURCE === "1" && (() => {
-  try { const stat = fs.lstatSync(privateMarker); return stat.isFile() && !stat.isSymbolicLink(); } catch { return false; }
-})();
+// Tests that need files of a containing private repository run only when CLEAN_DEV_TEST_PRIVATE_SOURCE=1 asks for them.
+// Asked for and not there is an error, so that such a run cannot pass by skipping everything.
+export const privateSourceEnabled = process.env.CLEAN_DEV_TEST_PRIVATE_SOURCE === "1";
+export const needsPrivateSource = privateSourceEnabled ? false : "needs the private source; set CLEAN_DEV_TEST_PRIVATE_SOURCE=1";
+let privateMap = null;
 function privateTestMap() {
   if (!privateSourceEnabled) return null;
-  const root = path.dirname(plugin), mapFile = path.join(root, "machine", "clean-development", "private-test-sources.json");
-  try {
-    const map = JSON.parse(fs.readFileSync(mapFile, "utf8"));
-    return map && typeof map === "object" && !Array.isArray(map) ? map : null;
-  } catch { return null; }
+  if (privateMap) return privateMap;
+  const root = path.dirname(plugin), marker = path.join(root, "machine", "env.private.zsh");
+  if (!fs.lstatSync(marker).isFile()) throw new Error(`${marker} is not a regular file`);
+  const mapFile = path.join(root, "machine", "clean-development", "private-test-sources.json");
+  const map = JSON.parse(fs.readFileSync(mapFile, "utf8"));
+  if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error(`${mapFile} must hold an object`);
+  return privateMap = map;
 }
 export function privateTestValue(name) {
   const value = privateTestMap()?.[name];
@@ -24,8 +27,11 @@ export function privateTestValue(name) {
 }
 export function privateTestSource(name) {
   const relative = privateTestValue(name);
-  if (relative === null || path.isAbsolute(relative) || relative.split(/[\\/]/).includes("..")) return null;
-  return path.join(path.dirname(plugin), relative);
+  if (relative === null) return null;
+  if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes("..")) throw new Error(`private test source ${name} must be a path below the containing repository`);
+  const file = path.join(path.dirname(plugin), relative);
+  if (!fs.existsSync(file)) throw new Error(`private test source ${name} is missing: ${file}`);
+  return file;
 }
 // A fixture on a real mounted volume would count as part of it, and a cleanup test would use that drive's Trash.
 // Only the beginning of the real path counts: a fixture has a folder called Volumes of its own.
@@ -36,13 +42,16 @@ export function refuseMountedVolume(dir) {
   if (real.startsWith("/Volumes/")) throw new Error(`CLEAN_DEV_TEST_DIR is on a mounted volume (${real}); use a folder on the internal disk, such as one from mktemp -d /tmp/cdt.XXXXXX`);
 }
 // parent: an extra folder name between CLEAN_DEV_TEST_DIR and the fixture (fixture paths must not affect results).
-export function sim({ mounted = true, parent = "", volume = "External" } = {}) {
+// linkedHome: HOME is reached through a symbolic link above it; `realHome` is the same folder without the link.
+export function sim({ mounted = true, parent = "", volume = "External", linkedHome = false } = {}) {
   if (!process.env.CLEAN_DEV_TEST_DIR || !path.isAbsolute(process.env.CLEAN_DEV_TEST_DIR)) throw new Error("CLEAN_DEV_TEST_DIR must be absolute scratch");
   const base = path.join(process.env.CLEAN_DEV_TEST_DIR, parent);
   refuseMountedVolume(base);
   fs.mkdirSync(base, { recursive: true });
   const root = fs.realpathSync(fs.mkdtempSync(path.join(base, "safety-")));
-  const home = path.join(root, "home");
+  const realHome = path.join(root, linkedHome ? "real-users" : "", "home");
+  if (linkedHome) { fs.mkdirSync(realHome, { recursive: true }); fs.symlinkSync("real-users", path.join(root, "users")); }
+  const home = linkedHome ? path.join(root, "users", "home") : realHome;
   const vol = path.join(root, "Volumes", volume);
   fs.mkdirSync(path.join(home, "dev", "machine", "state", "clean-development"), { recursive: true });
   if (mounted) fs.mkdirSync(path.join(vol, "dev", "cache"), { recursive: true });
@@ -54,7 +63,7 @@ export function sim({ mounted = true, parent = "", volume = "External" } = {}) {
     .replace(/^MODELS_ROOT=.*$/m, `MODELS_ROOT=${vol}/models`));
   const env = { HOME: home, PATH: "/usr/bin:/bin", CLEAN_DEV_BACKGROUND: "1", DEV_STORAGE_VOLUME_TEST: mounted ? "mounted" : "absent" };
   if (process.platform === "linux") env.CLEAN_DEV_LOCKF = path.join(plugin, "test", "support", "linux-lockf");
-  return { root, home, vol, config, env,
+  return { root, home, realHome, vol, config, env,
     ext: path.join(vol, "dev", "cache"), int: path.join(home, "dev", "machine", "cache") };
 }
 export function hook(s, event, harness, input = {}) {

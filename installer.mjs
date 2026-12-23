@@ -11,11 +11,12 @@ import { probeLock, readHeldBody, stateFsSupported, testStop, unlinkHeld, withLo
 // The source package and the installed release use the same installer bytes.
 const lib = fs.existsSync(new URL("./lib/conf.mjs", import.meta.url)) ? "./lib" : "./runtime/lib";
 const [
-  { homeDir, hookShimPath, hookShimText, loadConf, logPath, stateDir },
+  { homeDir, hookShimPath, loadConf, logPath, stateDir },
   { appendLog, lstatOrNull, readJsonOrNull, safeDirectory, syncDirectory, writeFileAtomic },
   { detect, ensureLayout, layout },
-  { DIGEST_ALGORITHM, IGNORED_RELEASE_NAME, treeDigest }
-] = await Promise.all(["conf", "fsutil", "storage", "release"].map((name) => import(`${lib}/${name}.mjs`)));
+  { DIGEST_ALGORITHM, IGNORED_RELEASE_NAME, treeDigest },
+  { cliLauncherText, hookShimText }
+] = await Promise.all(["conf", "fsutil", "storage", "release", "launch"].map((name) => import(`${lib}/${name}.mjs`)));
 export { treeDigest };
 
 const hash = (b) => createHash("sha256").update(b).digest("hex");
@@ -31,25 +32,6 @@ function syncTree(dir) {
     else { const fd = fs.openSync(p, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
   }
   syncDirectory(dir);
-}
-function writeFileAtomicCreateOnly(file, data, mode = 0o600, { durable = false, beforePublish } = {}) {
-  const dir = path.dirname(file);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, data, { mode, flag: "wx" });
-    fs.chmodSync(tmp, mode);
-    if (durable) {
-      const fd = fs.openSync(tmp, "r"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    }
-    // A same-directory hard link publishes the complete file atomically and fails with EEXIST
-    // instead of replacing a host-local file created after preflight.
-    beforePublish?.(tmp);
-    fs.linkSync(tmp, file);
-    if (durable) syncDirectory(dir);
-    fs.unlinkSync(tmp);
-    if (durable) syncDirectory(dir);
-  } finally { try { fs.unlinkSync(tmp); } catch { /* promoted or never created */ } }
 }
 function options(args) {
   const o = { config: false, replaceConfig: false, dryRun: false };
@@ -134,7 +116,7 @@ function recordRollback(src, env, journal, receipt, recordDir) {
   const file = path.join(checkedRecordDir(recordDir), `rollback-${journal.id}-from-${from}-to-${journal.version}.md`);
   const command = `${quote(path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath)} ${quote(path.join(journal.runtime, "installer.mjs"))} --rollback ${quote(journal.id)}`;
   const text = `# Release rollback\n\nTransaction: ${journal.id}\nFrom version: ${from}\nTo version: ${journal.version}\nSource commit: ${sourceCommit(src, env)}\nPrevious active target: ${target}\nReceipt: ${receipt}\nRollback command (restores activation files and hooks; retains both releases):\n\n\`\`\`sh\n${command}\n\`\`\`\n`;
-  writeFileAtomicCreateOnly(file, text, 0o600, { durable: true, beforePublish(tmp) {
+  writeFileAtomic(file, text, 0o600, { durable: true, exclusive: true, beforePublish(tmp) {
     // Persist ownership before the link so recovery can distinguish our record from an existing file.
     journal.rollbackRecord = file;
     journal.rollbackRecordIdentity = recordIdentity(tmp);
@@ -304,9 +286,8 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   if (!conf.valid) throw new Error(`storage.conf invalid: ${conf.errors.join("; ")}`);
   if (!safeDirectory(home, machine)) throw unsafePath("unsafe machine directory topology", home, machine);
   if (lstatOrNull(dest) && treeDigest(dest) !== digest) throw new Error(`immutable release differs: ${dest}; bump the version, never replace active bytes`);
-  const node = quote(path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath);
-  const cli = quote(path.join(dest, "bin", "clean-development.mjs")), fallback = quote(path.join(dest, "bin", "clean-development"));
-  const files = [{ path: ownedFiles(env)[0], data: `#!/bin/sh\nnode=${node}\nnode_ok() { [ -x "$1" ] && "$1" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major < 20 || (major === 20 && minor < 12) ? 1 : 0)' >/dev/null 2>&1; }\nif node_ok "$node"; then exec "$node" ${cli} "$@"; fi\nexec ${fallback} "$@"\n`, mode: 0o755 },
+  const node = path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath;
+  const files = [{ path: ownedFiles(env)[0], data: cliLauncherText(node, dest), mode: 0o755 },
     { path: ownedFiles(env)[3], data: hookShimText(env, version), mode: 0o755 }];
   if (config) {
     const sidecars = privateSidecars(src, env);
@@ -393,7 +374,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
         // match the planned output. Journal write intent only after validating the backup.
         expected.intent = true; saveJournal(receipt, journal);
         try {
-          if (file.createOnly) writeFileAtomicCreateOnly(file.path, file.data, file.mode, { durable: true });
+          if (file.createOnly) writeFileAtomic(file.path, file.data, file.mode, { durable: true, exclusive: true });
           else writeFileAtomic(file.path, file.data, file.mode, { durable: true });
         } catch (e) {
           if (!file.createOnly || e.code !== "EEXIST") throw e;

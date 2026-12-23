@@ -68,12 +68,12 @@ Each row lists all fields of that object. A question mark means the field is pre
 | report | mode, root, reason?, drives, roots, routing, caches, homes, errors |
 | home | path, harness, version, hook, skill, runningOlder, restartReason |
 | drive | name, path, free |
-| measurement | path, bytes, count?, newest?, error? |
+| measurement | path, bytes, allocated?, count?, newest?, error? |
 | routing | name, value, reason |
 | preview | mode, root, items, skipped, id, incomplete? |
-| item | path, kind, reason, bytes, count, newest |
+| item | path, kind, reason, bytes, allocated, count, newest |
 | apply | status, moved, bytes, failed, volumes |
-| moved | path, kind, reason, bytes, count, newest, destination, manifest |
+| moved | path, kind, reason, bytes, allocated, count, newest, destination, manifest |
 | failed | path, error |
 | volume | path, bytes, free |
 | refused | status, error |

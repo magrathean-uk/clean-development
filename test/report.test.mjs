@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { cli, mk, runtime, sim } from "./helpers.mjs";
-import { report, reportText, walk } from "../runtime/lib/report.mjs";
+import { report, reportText } from "../runtime/lib/report.mjs";
+import { walk } from "../runtime/lib/fsutil.mjs";
 import { formatBytes, formatGiB } from "../runtime/lib/format.mjs";
 import { VERSION } from "../runtime/lib/conf.mjs";
 

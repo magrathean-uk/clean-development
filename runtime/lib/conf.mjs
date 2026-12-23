@@ -19,13 +19,6 @@ export const runtimeRoot = (env = process.env) => path.join(machineDir(env), "ru
 // the shim names the active immutable release. Release directories are the X.Y.Z siblings of active/.
 export const hookShimPath = (env = process.env) => path.join(runtimeRoot(env), "active", "bin", "cd-hook");
 export const RELEASE_DIR = /^\d+\.\d+\.\d+$/;
-const shq = (s) => `'${s.replaceAll("'", "'\\''")}'`;
-export function hookShimText(env = process.env, version = VERSION) {
-  if (!RELEASE_DIR.test(version)) throw new Error("invalid release version");
-  return `#!/bin/sh\n# clean-development hook shim: lifecycle hooks must never fail the host when Node is unavailable.\n`
-    + `rt=${shq(path.join(runtimeRoot(env), version))}\n[ -x "$rt/bin/cd-hook" ] || exit 0\n`
-    + `cli=${shq(path.join(machineDir(env), "bin", "clean-development"))}\n[ -x "$cli" ] || exit 0\n"$cli" hook "$@" || :\nexit 0\n`;
-}
 export const confPath = (env = process.env) => path.join(machineDir(env), "storage.conf");
 
 const NUMERIC = {

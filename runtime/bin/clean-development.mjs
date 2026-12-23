@@ -117,7 +117,8 @@ async function main(argv) {
     }
     const opts = options(args, ["--json"], ["--project", "--apply", "--skip"]);
     if (opts["--skip"] !== undefined && opts["--apply"] === undefined) throw new Error("--skip requires --apply");
-    const { cleanup, cleanupText, applyCleanup, applyText } = await import("../lib/cleanup.mjs");
+    const { cleanup, cleanupText } = await import("../lib/cleanup.mjs");
+    const { applyCleanup, applyText } = await import("../lib/apply.mjs");
     return await (relay(argv) ?? locked(() => {
       if (opts["--apply"] !== undefined) {
         const result = applyCleanup(process.env, { id: opts["--apply"], skip: opts["--skip"], project: opts["--project"] });

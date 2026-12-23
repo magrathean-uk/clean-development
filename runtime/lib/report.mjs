@@ -2,84 +2,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { homeDir, loadConf, stateDir, VERSION } from "./conf.mjs";
-import { detect, freeBytes, workRoot } from "./storage.mjs";
+import { stateDir, VERSION } from "./conf.mjs";
+import { context, freeBytes } from "./storage.mjs";
+import { BudgetError, inside, realPath, walk } from "./fsutil.mjs";
 import { formatBytes, formatRows } from "./format.mjs";
-
-export const inside = (root, item) => item === root || item.startsWith(root + path.sep);
-
-// Resolve existing ancestors too, so a missing leaf under a redirected cache is still checked.
-export function realPath(item) {
-  const absolute = path.resolve(item);
-  try { return fs.realpathSync(absolute); } catch (e) {
-    if (e.code !== "ENOENT") throw e;
-    const parent = path.dirname(absolute);
-    if (parent === absolute) throw e;
-    return path.join(realPath(parent), path.basename(absolute));
-  }
-}
-
-export class BudgetError extends Error {
-  constructor(reason) { super(`over budget: ${reason}`); this.reason = reason; }
-}
-
-function directoryNames(item, deadline) {
-  const dir = fs.opendirSync(item);
-  const names = [];
-  try {
-    while (performance.now() < deadline) {
-      const entry = dir.readSync();
-      if (entry === null) return names;
-      names.push(entry.name);
-    }
-    throw new BudgetError("time");
-  } finally { dir.closeSync(); }
-}
-
-// marker: also report whether any entry below item has that name (the result then carries a `marked` flag).
-// ignored: a name predicate; matching entries below item are not read, only flagged (`ignored`).
-// budget: { maxEntries, deadline, boundDirectoryReads }; exceeding a limit throws BudgetError.
-// lenient: skip entries below item that have vanished or stopped being folders, and count those that access rules forbid reading (the result
-// then carries `unreadable`). Every other error, and any error on item itself, still throws.
-export function walk(item, marker, ignored, budget, { lenient = false } = {}) {
-  let bytes = 0, count = 0, newest = 0, marked = false, skipped = false, unreadable = 0;
-  const maxEntries = budget?.maxEntries ?? Infinity, deadline = budget?.deadline ?? Infinity;
-  const boundDirectoryReads = budget?.boundDirectoryReads;
-  function tolerate(p, e) {
-    if (!lenient || p === item || !["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(e.code)) throw e;
-    if (e.code === "EACCES" || e.code === "EPERM") unreadable++;
-  }
-  function visit(p) {
-    if (boundDirectoryReads && performance.now() >= deadline) throw new BudgetError("time");
-    let stat;
-    try { stat = fs.lstatSync(p); } catch (e) { tolerate(p, e); return; }
-    if (marker && path.basename(p) === marker) marked = true;
-    count++;
-    // Sample the clock during traversal; report also bounds directory enumeration.
-    if (count > maxEntries) throw new BudgetError("entries");
-    if ((count & 255) === 0 && performance.now() > deadline) throw new BudgetError("time");
-    newest = Math.max(newest, stat.mtimeMs, stat.ctimeMs);
-    if (stat.isDirectory()) {
-      // Close the directory before descending so deep trees don't consume one descriptor per level.
-      let names;
-      try { names = boundDirectoryReads ? directoryNames(p, deadline) : fs.readdirSync(p).sort(); }
-      catch (e) { tolerate(p, e); return; }
-      for (const name of names) {
-        if (ignored?.(name)) { skipped = true; continue; }
-        visit(path.join(p, name));
-      }
-    } else bytes += stat.size;
-  }
-  visit(item);
-  return { bytes, count, newest, ...(marker && { marked, ignored: skipped }), ...(lenient && { unreadable }) };
-}
-
-export function context(env = process.env) {
-  const conf = loadConf(env);
-  const detected = detect(conf, env, { probe: false, create: false });
-  return { conf, home: homeDir(env), mode: detected.mode, root: detected.root, mounted: detected.mounted,
-    reason: detected.reason, work: workRoot(conf, detected.mode, env) };
-}
 
 const CACHE_VARIABLES = [
   "DEVCACHE", "CLEAN_DEVELOPMENT_ROOT", "CLEAN_DEVELOPMENT_CACHE_ROOT", "CLEAN_DEVELOPMENT_BUILD_ROOT",
@@ -104,8 +30,8 @@ function measurement(item, deadline) {
   try {
     if (performance.now() >= deadline) throw new BudgetError("time");
     // Size the target of a linked root, but keep the configured path as the label.
-    const { unreadable, ...result } = walk(fs.realpathSync(item), undefined, undefined,
-      { deadline, boundDirectoryReads: true }, { lenient: true });
+    const { unreadable, ...result } = walk(fs.realpathSync(item),
+      { deadline, boundDirectoryReads: true, lenient: true });
     // A small walk or a single slow filesystem call may finish after the last periodic check.
     if (performance.now() >= deadline) throw new BudgetError("time");
     return { path: item, ...result, ...(unreadable && { error: `incomplete: ${unreadable} entries could not be read` }) };

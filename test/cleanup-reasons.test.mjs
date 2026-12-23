@@ -6,7 +6,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { NO_MAINTENANCE, cli, mk, sim } from "./helpers.mjs";
-import { cleanup, cleanupText, applyCleanup, applyText } from "../runtime/lib/cleanup.mjs";
+import { cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
+import { applyCleanup, applyText } from "../runtime/lib/apply.mjs";
 
 // Cleanup passes this process's environment to Git, so it must not name the real home folder.
 Object.assign(process.env, { HOME: sim().home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });

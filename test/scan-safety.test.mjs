@@ -10,8 +10,9 @@ import { pathToFileURL } from "node:url";
 import nodeCrypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { NO_MAINTENANCE, cli, mk, runtime, sim } from "./helpers.mjs";
-import { cleanup, cleanupText, applyCleanup } from "../runtime/lib/cleanup.mjs";
-import { BudgetError, walk } from "../runtime/lib/report.mjs";
+import { cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
+import { applyCleanup } from "../runtime/lib/apply.mjs";
+import { BudgetError, walk } from "../runtime/lib/fsutil.mjs";
 import { stateDir } from "../runtime/lib/conf.mjs";
 
 const DAY = 86400000;
@@ -579,15 +580,15 @@ test("a candidate over the entry budget is skipped, not selected; the list stays
   assert.deepEqual(paths(result), [small]);
   assert.ok(result.skipped.includes(`skipped: ${big} (too large to fingerprint within budget)`), result.skipped.join("\n"));
   assert.match(cleanupText(result), /^scope: discovered projects\n1\. .*\nskipped: .*too large to fingerprint within budget\)\nlist: [0-9a-f]{12}\n?$/s);
-  assert.throws(() => walk(big, undefined, undefined, { maxEntries: 10 }), BudgetError);
-  assert.equal(walk(small, undefined, undefined, { maxEntries: 10 }).count, 3);
+  assert.throws(() => walk(big, { maxEntries: 10 }), BudgetError);
+  assert.equal(walk(small, { maxEntries: 10 }).count, 3);
 });
 
 test("a walk past its deadline throws", () => {
   const s = setup();
   const big = path.join(s.ext, "builds", "many");
   for (let i = 0; i < 600; i++) mk(path.join(big, `f${i}`));
-  assert.throws(() => walk(big, undefined, undefined, { deadline: performance.now() - 1 }), (e) => e instanceof BudgetError && e.reason === "time");
+  assert.throws(() => walk(big, { deadline: performance.now() - 1 }), (e) => e instanceof BudgetError && e.reason === "time");
 });
 
 test("the run deadline gives `incomplete` and no list id", () => {

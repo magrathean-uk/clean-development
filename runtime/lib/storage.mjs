@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { lstatOrNull, safeDirectory, sleepMs, strictlyBelow } from "./fsutil.mjs";
-import { homeDir } from "./conf.mjs";
+import { homeDir, loadConf } from "./conf.mjs";
 
 // One real write: exclusive create, write, fsync, close, unlink. access(2) and `test -w` miss macOS removable-volume
 // denials and read-only remounts; a single transient failure previously pinned whole sessions internal for days.
@@ -103,6 +103,14 @@ export function workRoot(conf, mode, env = process.env) {
   }
   const machine = path.join(home, "dev", "machine");
   return usableDirectory(home, machine) ? machine : null;
+}
+
+// The policy and what it selects right now, without a write.
+export function context(env = process.env) {
+  const conf = loadConf(env);
+  const detected = detect(conf, env, { probe: false, create: false });
+  return { conf, home: homeDir(env), mode: detected.mode, root: detected.root, mounted: detected.mounted,
+    reason: detected.reason, work: workRoot(conf, detected.mode, env) };
 }
 
 export function layout(root) {

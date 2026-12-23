@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { hookShimPath, hookShimText, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
+import { hookShimPath, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
+import { hookShimText } from "../runtime/lib/launch.mjs";
 import { installPackage, treeDigest } from "../installer.mjs";
 import { cli, sim, mk, plugin, privateSourceEnabled, privateTestSource, privateTestValue } from "./helpers.mjs";
 // Darwin-only: a test that spawns a real hook, CLI or installer, or runs installPackage, needs the kernel flock.
