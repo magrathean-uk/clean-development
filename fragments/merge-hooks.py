@@ -3,8 +3,8 @@
 Usage: merge-hooks.py FRAGMENT TARGET [--dry-run]
 Replaces managed runtime handlers in place, preserving unrelated positional identities.
 Missing SessionStart handlers are appended; stale managed Stop and SessionEnd handlers are removed.
-Other keys/hooks are kept. Positional Codex preferences require manual review
-before changing hooks. Real writes preserve a private recovery copy and receipt; preview never writes."""
+Other keys/hooks are kept. Positional Codex preferences, and stored trust for a hook that a removal
+would move, require manual review before changing hooks. Real writes preserve a private recovery copy and receipt; preview never writes."""
 import argparse
 import hashlib
 import json
@@ -87,6 +87,22 @@ def merge_document(original, fragment):
     return doc, count
 
 
+def moved_positions(original, merged):
+    """Original (event, group, handler) positions of the unrelated handlers that merge_document moved by removing stale
+    entries. It keeps unrelated handlers in order, so the two lists pair up. Events are spelled as in _state_position."""
+    def unrelated(doc):
+        return [(event.replace("_", "").lower(), str(gi), str(hi)) for event, groups in doc.get("hooks", {}).items()
+                for gi, group in enumerate(groups) for hi, handler in enumerate(group.get("hooks", []))
+                if not OLD.search(str(handler.get("command", "")))]
+    return {before for before, after in zip(unrelated(original), unrelated(merged)) if before != after}
+
+
+def _state_position(key):
+    """The (event, group, handler) of a Codex state key; Codex writes the event as session_end, hooks.json as SessionEnd."""
+    event, group, handler = key.strip().rsplit(":", 3)[1:]
+    return event.replace("_", "").lower(), group, handler
+
+
 def _hook_file(key):
     """The hooks.json a Codex state key names. Codex trims keys (codex-rs/hooks/src/config_rules.rs); newer releases
     may prefix file:. The rest is <path>:<event>:<group>:<handler>."""
@@ -106,10 +122,12 @@ def _same_file(spelling, target):
             or os.path.realpath(spelling) == os.path.realpath(target))
 
 
-def positional_preferences(config, target):
+def positional_preferences(config, target, moved=None):
     """Exact TOML read (tomllib); never execute configuration. True: Codex holds positional preferences for TARGET
     (a hooks.state entry for it with fields other than trusted_hash, two keys Codex merges into one identity, or
-    state that cannot be read), so hooks.json must not change without review. Any TOML spelling reads the same."""
+    state that cannot be read), so hooks.json must not change without review. Any TOML spelling reads the same.
+    Raises ValueError when a handler in MOVED (see moved_positions) has stored trust, which would stop matching it.
+    Without MOVED (scripts/plan-hooks.py) it is worked out from TARGET and the release's Codex fragment."""
     if not config.exists():
         return False
     if tomllib is None:
@@ -122,13 +140,22 @@ def positional_preferences(config, target):
     state = hooks.get("state", {}) if isinstance(hooks, dict) else None
     if not isinstance(state, dict):
         return True
-    seen = set()
+    if moved is None:
+        original = json.loads(target.read_bytes()) if target.exists() else {}
+        fragment = json.loads(Path(__file__).with_name("codex-hooks.json").read_bytes())
+        moved = moved_positions(original, merge_document(original, fragment)[0])
+    seen, stranded = set(), set()
     for key, value in state.items():
         if not _same_file(_hook_file(key), target):
             continue
         if key.strip() in seen or not isinstance(value, dict) or set(value) - {"trusted_hash"}:
             return True
         seen.add(key.strip())
+        if value and _state_position(key) in moved:
+            stranded.add(":".join(key.strip().rsplit(":", 3)[1:]))
+    if stranded:
+        raise ValueError("removing old clean-development entries would move Codex hooks away from their stored positional trust: "
+                         + ", ".join(sorted(stranded)) + "; remove the old Stop/SessionEnd entries from hooks.json, review the moved hooks in Codex, then retry")
     return False
 
 
@@ -147,11 +174,13 @@ def main():
     frag = json.loads(args.fragment.read_text())
     original = json.loads(before) if before is not None else {}
     doc, removed = merge_document(original, frag)
-    if target.name == "hooks.json" and doc != original and positional_preferences(target.with_name("config.toml"), target):
+    moved = moved_positions(original, doc)
+    if target.name == "hooks.json" and doc != original and positional_preferences(target.with_name("config.toml"), target, moved):
         raise ValueError("Codex positional disablement/preferences exist; review/remap them explicitly before changing hooks.json")
     text = (json.dumps(doc, indent=2) + "\n").encode()
     if args.dry_run:
-        print(f"would reconcile {removed} managed handler(s) in place; unrelated handler positions retained; no writes")
+        positions = f"{len(moved)} unrelated handler(s) change position" if moved else "unrelated handler positions retained"
+        print(f"would reconcile {removed} managed handler(s) in place; {positions}; no writes")
         return 0
     if text == before:
         print(f"{target}: unchanged")
