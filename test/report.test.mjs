@@ -246,14 +246,18 @@ test("report counts a folder that cannot be listed and keeps an error on the roo
   mk(path.join(s.int, "kept"), "12345");
   mk(path.join(closed, "file"), "123");
   const openDir = fs.opendirSync;
-  let refused = closed;
+  let refused = closed, code = "EPERM";
   t.mock.method(fs, "opendirSync", (item, ...args) => {
-    if (item === refused) throw Object.assign(new Error("denied"), { code: "EPERM" });
+    if (item === refused) throw Object.assign(new Error("denied"), { code });
     return openDir(item, ...args);
   });
   const partial = report(s.env).roots[0];
   assert.equal(partial.bytes, 5);
   assert.equal(partial.error, "incomplete: 1 entries could not be read");
+  // A folder that was replaced by a file after its lstat has vanished; it is not unreadable.
+  code = "ENOTDIR";
+  assert.equal(report(s.env).roots[0].error, undefined);
+  code = "EPERM";
   refused = s.int;
   assert.deepEqual(report(s.env).roots[0], { path: s.int, bytes: null, error: "EPERM" });
 });

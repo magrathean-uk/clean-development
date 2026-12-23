@@ -147,8 +147,9 @@ function boundedSize(item, limit, budget, ignored) {
   return { bytes, complete };
 }
 
-// `complete` is false when the budget ran out, a listing was cut or an entry could not be read: newer work may exist.
-function boundedNewest(item, ignored, budget, listingLimit) {
+// `complete` is false when the budget ran out or an entry could not be read: newer work may exist. As above, a listing is
+// cut only where the budget would run out anyway.
+function boundedNewest(item, ignored, budget) {
   let newest = 0, left = budget, complete = true;
   const stack = [item];
   while (stack.length && left-- > 0) {
@@ -157,9 +158,9 @@ function boundedNewest(item, ignored, budget, listingLimit) {
     if (!st) { complete = false; continue; }
     newest = Math.max(newest, st.mtimeMs);
     if (!st.isDirectory()) continue;
-    const listing = list(p, ignored, listingLimit);
+    const listing = list(p, (name) => ignored(name) || IDLE_SKIP.has(name), left + 1);
     if (!listing.complete) complete = false;
-    for (const name of listing.names) if (!IDLE_SKIP.has(name)) stack.push(path.join(p, name));
+    for (const name of listing.names) stack.push(path.join(p, name));
   }
   return { newest, complete: complete && !stack.length };
 }
@@ -289,7 +290,7 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
       for (const task of names(path.join(base, group))) {
         const p = path.join(base, group, task);
         if (!lstat(p)?.isDirectory()) continue;
-        const { newest, complete } = boundedNewest(p, anyIgnored, idleBudget, listingLimit);
+        const { newest, complete } = boundedNewest(p, anyIgnored, idleBudget);
         const idle = Math.floor((now - newest) / DAY);
         if (idle <= IDLE_DAYS) continue;
         if (complete) finding("idle-work", p, `idle ${idle} days`);

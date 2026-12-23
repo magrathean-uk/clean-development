@@ -39,15 +39,15 @@ function directoryNames(item, deadline) {
 // marker: also report whether any entry below item has that name (the result then carries a `marked` flag).
 // ignored: a name predicate; matching entries below item are not read, only flagged (`ignored`).
 // budget: { maxEntries, deadline, boundDirectoryReads }; exceeding a limit throws BudgetError.
-// lenient: skip entries below item that have vanished, and count those that access rules forbid reading (the result
+// lenient: skip entries below item that have vanished or stopped being folders, and count those that access rules forbid reading (the result
 // then carries `unreadable`). Every other error, and any error on item itself, still throws.
 export function walk(item, marker, ignored, budget, { lenient = false } = {}) {
   let bytes = 0, count = 0, newest = 0, marked = false, skipped = false, unreadable = 0;
   const maxEntries = budget?.maxEntries ?? Infinity, deadline = budget?.deadline ?? Infinity;
   const boundDirectoryReads = budget?.boundDirectoryReads;
   function tolerate(p, e) {
-    if (!lenient || p === item || !["ENOENT", "EACCES", "EPERM"].includes(e.code)) throw e;
-    if (e.code !== "ENOENT") unreadable++;
+    if (!lenient || p === item || !["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(e.code)) throw e;
+    if (e.code === "EACCES" || e.code === "EPERM") unreadable++;
   }
   function visit(p) {
     if (boundDirectoryReads && performance.now() >= deadline) throw new BudgetError("time");

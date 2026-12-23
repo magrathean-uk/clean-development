@@ -105,7 +105,7 @@ function plannedHooks(src, env) {
     const result = spawnSync(python, ["-I", "-B", path.join(src, "scripts", "plan-hooks.py"), src, target.harness, target.path], {
       env: { ...env, PYTHONHOME: "", PYTHONPATH: "" }, encoding: "utf8", timeout: 10000
     });
-    if (result.status !== 0 || result.error) throw new Error(`hook preflight: ${String(result.stderr || result.error?.message || result.status).trimEnd()}${hasTomllib || target.harness !== "codex" ? "" : "; the Codex merge needs Python 3.11 or later on PATH"}`);
+    if (result.status !== 0 || result.error) throw new Error(`hook preflight: ${String(result.stderr || result.error?.message || result.status).trimEnd()}${!hasTomllib && /tomllib/.test(result.stderr ?? "") ? "; the Codex merge needs Python 3.11 or later on PATH" : ""}`);
     // Preserve an already-current document byte for byte, including its permissions.
     const data = bytes !== null && JSON.stringify(JSON.parse(bytes)) === JSON.stringify(JSON.parse(result.stdout)) ? bytes : result.stdout;
     return { path: target.path, data, mode: mode ?? 0o600, plannedBefore: { hash: bytes === null ? null : hash(bytes), mode } };
@@ -226,6 +226,18 @@ function saveJournal(file, journal) { writeFileAtomic(file, JSON.stringify(journ
 // An entry whose bytes and mode the install leaves as they were is not written, so it is not restored either.
 const unchangedEntry = (entry) => entry.beforeHash === entry.afterHash && entry.beforeMode === entry.afterMode;
 
+// Rollback goes from the newest install to the oldest and IDs sort by their time, so an install made after the clock was
+// set back still gets a later ID than every install before it.
+function transactionId(earlier) {
+  let time = Date.now();
+  for (const id of earlier) {
+    const m = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3}Z)-/.exec(id);
+    const at = m ? Date.parse(`${m[1]}:${m[2]}:${m[3]}.${m[4]}`) : NaN;
+    if (at >= time) time = at + 1;
+  }
+  return `${new Date(time).toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`;
+}
+
 // Recovery touches only intended activation files, only if their current bytes are this transaction's
 // output (or already restored). A concurrent/user edit is a conflict, never overwritten by rollback.
 export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
@@ -325,7 +337,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
       return receipt && !["committed", "rolled-back", "recovered-preserving-conflicts"].includes(receipt.status) ? [{ id: receipt.id, file: receiptFile, status: receipt.status }] : [];
     }) : [];
     if (pending.length) throw new Error(`unfinished install transaction ${pending[0].id || "(unknown)"} (${pending[0].status}) needs recovery before another install; inspect ${pending[0].file} and run install.sh --recover ID (or --recover ID --accept-current after reviewing a conflicting edit)`);
-    const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`;
+    const id = transactionId(receiptRootStat ? fs.readdirSync(receiptRoot) : []);
     const dir = path.join(stateDir(env), "installations", id);
     fs.mkdirSync(path.join(dir, "files"), { recursive: true, mode: 0o700 });
     const journal = { schemaVersion: 1, id, status: "prepared", ...plan, files: [] };
@@ -564,13 +576,14 @@ function recover(id, env, { acceptCurrent = false, rollback = false } = {}) {
   // Rolling back an install below a newer one would restore only the files that the newer one left alone.
   const refuseBelowLater = () => {
     const root = path.dirname(dir);
-    const later = fs.readdirSync(root).filter((entry) => {
+    const later = fs.readdirSync(root).filter((entry) => entry > id).sort().flatMap((entry) => {
       const receiptFile = path.join(root, entry, "receipt.json");
-      if (entry <= id || !lstatOrNull(path.join(root, entry))?.isDirectory() || !lstatOrNull(receiptFile)?.isFile()) return false;
+      if (!lstatOrNull(path.join(root, entry))?.isDirectory() || !lstatOrNull(receiptFile)?.isFile()) return [];
       const receipt = readJsonOrNull(receiptFile);
-      return receipt?.status === "committed" && receipt.id === entry;
-    }).sort().at(-1);
-    if (later) throw new Error(`a later install is still committed; roll back ${later} first; no files changed`);
+      return receipt?.id === entry && !["rolled-back", "recovered-preserving-conflicts"].includes(receipt.status) ? [receipt] : [];
+    }).at(-1);
+    if (later?.status === "committed") throw new Error(`a later install is still committed; roll back ${later.id} first; no files changed`);
+    if (later) throw new Error(`a later install is unfinished (${later.status}); recover ${later.id} first; no files changed`);
   };
   readJournal();
   requireStateFs(env);

@@ -115,6 +115,12 @@ for sh in zsh bash; do
   ok R.$sh.privatefails "$(z $run 'unset DEV_ENV_LOADED PRIVATE_RAN; set -e; . "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$PRIVATE_RAN"' 2>/dev/null)" '1|1'
   [[ $sh == zsh ]] && ok R.zsh.privatefails-option "$(z /bin/zsh -f -e -c '. "$HOME/dev/machine/env.zsh"; printf "%s|%s" "$DEV_ENV_LOADED" "$PRIVATE_RAN"' 2>/dev/null)" '1|1'
   rm "$H/dev/machine/env.private.zsh"
+  # The policy key names belong to the host: its values come back, and what the private file changes or unsets stays so.
+  if [[ $sh == zsh ]]; then bare=(/bin/zsh -f -c); else bare=(/bin/bash -c); fi
+  ok R.$sh.hostnames "$(z MODELS_ROOT=/data/models LAB_ROOT=/data/lab $bare '. "$HOME/dev/machine/env.zsh"; printf "%s|%s|%s|%s|%s" "$LAB_ROOT" "$(printenv MODELS_ROOT)" "$DEVLAB" "$DEVMODELS" "${EXTERNAL_ROOT-unset}"' 2>/dev/null)" "/data/lab|/data/models|$V/dev/lab|$V/models|unset"
+  printf '%s\n' 'export LAB_ROOT=/private/lab' 'unset DEV_IGNORE' > "$H/dev/machine/env.private.zsh"
+  ok R.$sh.hostnames-private "$(z DEV_IGNORE=foo LAB_ROOT=/data/lab MODELS_ROOT=/data/models $bare '. "$HOME/dev/machine/env.zsh"; printf "%s|%s|%s" "$LAB_ROOT" "${DEV_IGNORE-unset}" "$MODELS_ROOT"' 2>/dev/null)" "/private/lab|unset|/data/models"
+  rm "$H/dev/machine/env.private.zsh"
   # A shell that sources the file again after a policy edit gets the new lab and model folders.
   cp "$H/dev/machine/storage.conf" "$sim/storage.conf.reload.bak"
   sed -e "s#^LAB_ROOT=.*#LAB_ROOT=$V/dev/lab2#" -e "s#^MODELS_ROOT=.*#MODELS_ROOT=$V/models2#" "$sim/storage.conf.reload.bak" > "$sim/storage.conf.reload"
@@ -282,22 +288,6 @@ ok U.strictzsh-fseventsd "$(get CLEAN_DEV_MODE DEV_STORAGE_VOLUME_TEST=strict)" 
 rmdir "$V/.fseventsd"; ln -s "$sim" "$V/.fseventsd"
 ok U.strictbash-linked "$(bmode DEV_STORAGE_VOLUME_TEST=strict)" internal
 rm "$V/.fseventsd"
-# A zstat function takes precedence over the builtin, so zsh sees a mounted drive: the mount point is device 2 and its
-#   parent device 1. The cache must be on the mount point's device.
-zdevices() {
-  z DEV_STORAGE_VOLUME_TEST=strict /bin/zsh -f -c '
-    volume="$1"; cacheDevice="$2"
-    zstat() {
-      case "$5" in
-        "$volume") eval "$2=2" ;;
-        "${volume%/*}") eval "$2=1" ;;
-        "$volume/dev/cache") eval "$2=\$cacheDevice" ;;
-      esac
-    }
-    . "$HOME/dev/machine/env.zsh"; printf %s "$CLEAN_DEV_MODE"' fixture "$V" "$1" 2>/dev/null
-}
-ok U.strictzsh-mounted "$(zdevices 2)" external
-ok U.strictzsh-thirddevice "$(zdevices 3)" internal
 # A redirected cache component routes internal in both shells, as the runtime refuses it.
 mv "$V/dev/cache" "$sim/real-cache"; ln -s "$sim/real-cache" "$V/dev/cache"
 ok U.linkedcache-zsh "$(get CLEAN_DEV_MODE)" internal

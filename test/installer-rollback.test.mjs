@@ -31,6 +31,24 @@ test("rollback refuses an install below a later committed one and accepts them i
   }
 });
 
+test("rollback refuses an install below a later unfinished one", () => {
+  const s = sim({ mounted: false });
+  const first = receiptId(installPackage(plugin, s.env)), later = installPackage(plugin, s.env, { config: true });
+  const receipt = JSON.parse(fs.readFileSync(later.receipt, "utf8"));
+  fs.writeFileSync(later.receipt, JSON.stringify({ ...receipt, status: "activating" }));
+  const before = treeDigest(s.home), refused = rollback(s, first);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.ok(refused.stderr.includes(`is unfinished (activating); recover ${receipt.id} first`), refused.stderr);
+  assert.equal(treeDigest(s.home), before, "a refused rollback changes no byte");
+});
+
+test("an install made after the clock was set back still counts as the later one", (t) => {
+  const s = sim({ mounted: false }), first = receiptId(installPackage(plugin, s.env)), now = Date.now();
+  t.mock.method(Date, "now", () => now - 3600_000);
+  const second = receiptId(installPackage(plugin, s.env, { config: true }));
+  assert.ok(second > first, `${second} sorts after ${first}`);
+});
+
 for (const earlierReceipt of [false, true]) {
   test(`rollback of an upgrade with current hooks keeps a later settings edit${earlierReceipt ? " with a receipt that claims every file" : ""}`, () => {
     const s = sim({ mounted: false }), settings = mk(path.join(s.home, ".claude/settings.json"), '{"model":"old"}\n');

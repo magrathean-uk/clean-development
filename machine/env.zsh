@@ -1,4 +1,4 @@
-# Clean Development 2026.12.0 environment routing for macOS.
+# Clean Development 2026.12.1 environment routing for macOS.
 # Loaded by EVERY zsh through ~/.zshenv (interactive or not, login or not; agent tool shells included), again at the end
 # of ~/.zprofile (path_helper reorders PATH in login shells), and sourced by bash 3.2 scripts.
 # Known limit: bash has no fork-free device check, so a stale mount directory on its parent's device that holds a real
@@ -44,15 +44,15 @@
 
 export DEV="$HOME/dev"
 export DEVMACHINE="$DEV/machine"
-export CLEAN_DEV_VERSION=2026.12.0
+export CLEAN_DEV_VERSION=2026.12.1
 
 # ---- storage.conf (defaults first; the file may override every key) -------------------------------------------
 # The accepted key set matches the runtime's reader, so one file stays valid for both. Only the path keys route here;
 # the other keys are validated and ignored (keys the sample no longer carries stay accepted for existing files).
 # The keys are ordinary names that the host may use itself, so its values are kept here and put back at the end.
 # __cd_host save: keep the host's values and empty the names. mark: note the policy values before env.private.zsh runs.
-#   restore: a value env.private.zsh changed stays, a host value returns (assigning, never unsetting, keeps its export
-#   attribute) and every other name is unset. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported.
+#   restore: a name env.private.zsh changed or unset stays as it left it, a host value returns (assigning, never
+#   unsetting, keeps its export attribute) and every other name is unset. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported.
 __cd_host() {
   for __cd_k in EXTERNAL_VOLUME EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT SD_VOLUME \
     DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
@@ -62,8 +62,8 @@ __cd_host() {
       save) eval "__cd_had_$__cd_k=\${$__cd_k+1}; __cd_own_$__cd_k=\${$__cd_k-}; $__cd_k=''" ;;
       mark) eval "__cd_pol_$__cd_k=\${$__cd_k-}" ;;
       restore)
-        eval "__cd_cur=\${$__cd_k-}; __cd_v=\$__cd_pol_$__cd_k; __cd_rest=\$__cd_had_$__cd_k"
-        if [ "$__cd_cur" != "$__cd_v" ]; then :
+        eval "__cd_cur=\${$__cd_k-}; __cd_v=\$__cd_pol_$__cd_k; __cd_rest=\$__cd_had_$__cd_k; __cd_name=\${$__cd_k+1}"
+        if [ -z "$__cd_name" ] || [ "$__cd_cur" != "$__cd_v" ]; then :
         elif [ -n "$__cd_rest" ]; then eval "$__cd_k=\$__cd_own_$__cd_k"
         else unset "$__cd_k"; fi
         unset "__cd_had_$__cd_k" "__cd_own_$__cd_k" "__cd_pol_$__cd_k" ;;

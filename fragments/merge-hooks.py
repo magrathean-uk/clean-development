@@ -122,12 +122,11 @@ def _same_file(spelling, target):
             or os.path.realpath(spelling) == os.path.realpath(target))
 
 
-def positional_preferences(config, target, moved=None):
+def positional_preferences(config, target, moved):
     """Exact TOML read (tomllib); never execute configuration. True: Codex holds positional preferences for TARGET
     (a hooks.state entry for it with fields other than trusted_hash, two keys Codex merges into one identity, or
     state that cannot be read), so hooks.json must not change without review. Any TOML spelling reads the same.
-    Raises ValueError when a handler in MOVED (see moved_positions) has stored trust, which would stop matching it.
-    Without MOVED (scripts/plan-hooks.py) it is worked out from TARGET and the release's Codex fragment."""
+    Raises ValueError when a handler in MOVED (see moved_positions) has stored trust, which would stop matching it."""
     if not config.exists():
         return False
     if tomllib is None:
@@ -140,10 +139,6 @@ def positional_preferences(config, target, moved=None):
     state = hooks.get("state", {}) if isinstance(hooks, dict) else None
     if not isinstance(state, dict):
         return True
-    if moved is None:
-        original = json.loads(target.read_bytes()) if target.exists() else {}
-        fragment = json.loads(Path(__file__).with_name("codex-hooks.json").read_bytes())
-        moved = moved_positions(original, merge_document(original, fragment)[0])
     seen, stranded = set(), set()
     for key, value in state.items():
         if not _same_file(_hook_file(key), target):

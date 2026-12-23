@@ -139,6 +139,8 @@ test("idle time is judged only after a complete walk", () => {
   for (const r of [checkLayout(s.env, { ...later, limits: { idleBudget: 3 } }), unreadable(task, () => checkLayout(s.env, later))]) {
     assert.deepEqual(r.findings, []); assert.deepEqual(r.notes, [note]); assert.equal(lastLine(r), PARTIAL);
   }
+  // A folder with more names than one listing may hold is still judged within the budget.
+  assert.deepEqual(kinds(checkLayout(s.env, { ...later, limits: { listingLimit: 2 } })).filter((k) => k.startsWith("idle-work")), [`idle-work ${task}`]);
   // Recent work needs no note, even when the walk stops early.
   assert.equal(lastLine(checkLayout(s.env, { limits: { idleBudget: 1 } })), "layout: clean");
 });

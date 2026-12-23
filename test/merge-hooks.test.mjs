@@ -52,3 +52,23 @@ for (const harness of ["claude", "codex"]) {
     assert.equal(fs.existsSync(path.join(s.home, "dev/machine/state/clean-development/hook-backups")), false, "a refusal writes no recovery copy");
   });
 }
+
+// Codex stores trust by position, so removing an old managed entry must not move another hook that has some.
+for (const [name, position, refused] of [
+  ["refuses to move a trusted hook", "stop:1:0", true],
+  ["accepts a move when only the removed entry was trusted", "stop:0:0", false]
+]) test(`codex hook merge ${name}`, () => {
+  const s = sim({ mounted: false }), fragmentFile = path.join(plugin, "fragments/codex-hooks.json");
+  const old = { type: "command", command: '"$HOME/dev/machine/runtime/clean-development/0.6.8/bin/cd-hook" stop codex' };
+  const target = mk(path.join(s.home, ".codex/hooks.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [old] }, { hooks: [other("notify")] }] } }));
+  mk(path.join(s.home, ".codex/config.toml"), `[hooks.state.${JSON.stringify(`${target}:${position}`)}]\ntrusted_hash = "sha256:x"\n`);
+  const before = fs.readFileSync(target);
+  const plan = spawnSync(python, ["-I", "-B", path.join(plugin, "scripts/plan-hooks.py"), plugin, "codex", target], { env: s.env, encoding: "utf8", timeout: 15000 });
+  const merge = spawnSync(python, ["-I", "-B", path.join(plugin, "fragments/merge-hooks.py"), fragmentFile, target], { env: s.env, encoding: "utf8", timeout: 15000 });
+  for (const result of [plan, merge]) {
+    assert.equal(result.status, refused ? 1 : 0, result.stderr);
+    if (refused) assert.match(result.stderr, /stored positional trust: stop:1:0/);
+  }
+  if (refused) assert.deepEqual(fs.readFileSync(target), before);
+  else assert.deepEqual(JSON.parse(fs.readFileSync(target, "utf8")).hooks.Stop, [{ hooks: [other("notify")] }]);
+});
