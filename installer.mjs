@@ -565,7 +565,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   return withInstallLock(env, { explicit: false }, () => {
     const unfinished = pendingTransaction(env);
     if (unfinished) throw new Error(unfinished.message);
-    for (const entry of loose) fs.chmodSync(entry.path, entry.mode);
+    for (const entry of loose) try { fs.chmodSync(entry.path, entry.mode); } catch (e) { if (e.code !== "ENOENT") throw e; }
     const root = receiptsDir(env);
     const id = transactionId(lstatOrNull(root) ? fs.readdirSync(root) : []), dir = path.join(root, id);
     fs.mkdirSync(path.join(dir, "files"), { recursive: true, mode: 0o700 });

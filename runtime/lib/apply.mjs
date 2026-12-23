@@ -175,7 +175,8 @@ export function applyCleanup(env = process.env, { id, skip, project, now = Date.
       if (late) throw new Error(`candidate changed: ${late}`);
       // The line comes directly before the move and its "moved" line directly after it, so that a run stopped at any
       // point leaves at most one item to look up.
-      const columns = ["move", JSON.stringify(item.path), JSON.stringify(path.basename(destination)), item.kind, item.bytes, visible(item.reason)];
+      // The reason is one line already: cleanup() has made the names in it visible.
+      const columns = ["move", JSON.stringify(item.path), JSON.stringify(path.basename(destination)), item.kind, item.bytes, item.reason];
       try { offset = record(group, columns.join("\t")); } catch (e) { throw unusable(group.trash, e); }
       if (item.kind === "a") {
         const move = git(repository, [`--git-dir=${repository}`, "worktree", "move", item.path, destination]);

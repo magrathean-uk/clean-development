@@ -381,6 +381,17 @@ applyCleanup(process.env, { id: ${JSON.stringify(list.id)}, now: ${now}, onProgr
   }
 });
 
+test("the manifest gives the reason of the list, also when a name in it had to be made visible", () => {
+  const s = setup(), now = future(), project = claim(s, "app", {}), build = folder(path.join(s.ext, "builds", "app"));
+  fs.symlinkSync(build, path.join(project, "o\u202eut"));
+  mk(path.join(project, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, buildDirs: ["o\u202eut"] }));
+  const { id, items } = cleanup(s.env, { project, now });
+  assert.ok(items[0].reason.includes("o\\u202eut"), items[0].reason);
+  const [moved] = apply(s, { id, project, now }).moved;
+  const line = fs.readFileSync(moved.manifest, "utf8").split("\n").find((text) => text.startsWith("move\t"));
+  assert.equal(line.split("\t").at(-1), items[0].reason);
+});
+
 test("a project can build again through its link after its declared folder was moved", (t) => {
   const s = setup(), now = future(), target = folder(path.join(s.ext, "builds", "owned"));
   fs.chmodSync(target, 0o750);
