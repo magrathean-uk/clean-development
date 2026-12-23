@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { cli, mk, sim } from "./helpers.mjs";
+import { NO_MAINTENANCE, cli, mk, sim } from "./helpers.mjs";
 import { cleanup, cleanupText, applyCleanup, applyText } from "../runtime/lib/cleanup.mjs";
 
 // Cleanup passes this process's environment to Git, so it must not name the real home folder.
@@ -35,7 +35,7 @@ function declare(s, name, targets, rest = {}) {
   return project;
 }
 function git(s, dir, ...args) {
-  const run = spawnSync("git", ["-C", dir, "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: {
+  const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: {
     ...s.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" } });
   assert.equal(run.status, 0, run.stderr);

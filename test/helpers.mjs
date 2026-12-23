@@ -65,6 +65,9 @@ export function cli(s, args) {
   return spawnSync(process.execPath, [path.join(runtime, "bin", "clean-development.mjs"), ...args], {
     cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
 }
+// For every fixture call of git: a commit may start housekeeping that goes on in the background and changes .git while a
+// test compares it.
+export const NO_MAINTENANCE = ["-c", "maintenance.auto=false"];
 export function mk(p, text = "sentinel") { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; }
 
 // Include metadata as well as bytes: rewriting identical content is still a side effect.

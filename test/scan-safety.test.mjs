@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import nodeCrypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
-import { cli, mk, runtime, sim } from "./helpers.mjs";
+import { NO_MAINTENANCE, cli, mk, runtime, sim } from "./helpers.mjs";
 import { cleanup, cleanupText, applyCleanup } from "../runtime/lib/cleanup.mjs";
 import { BudgetError, walk } from "../runtime/lib/report.mjs";
 import { stateDir } from "../runtime/lib/conf.mjs";
@@ -63,7 +63,7 @@ function declare(project, config) {
   mk(path.join(project, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, ...config }));
 }
 function git(s, dir, ...args) {
-  const run = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: {
+  const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, ...args], { encoding: "utf8", env: {
     ...s.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" } });
   assert.equal(run.status, 0, run.stderr);
