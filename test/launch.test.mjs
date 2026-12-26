@@ -28,13 +28,13 @@ function installFixture() {
   return { ...s, bin, install: relocated(s, "install.sh", path.join(s.root, "src/install.sh")), env: { ...s.env, PATH: `${bin}:/usr/bin:/bin` } };
 }
 
-test("the installed command uses its recorded Node from 20.12 on and otherwise the release's launcher", () => {
+test("the installed command uses its recorded Node from 22.0 on and otherwise the release's launcher", () => {
   const s = sim({ mounted: false }), node = path.join(s.root, "it's node"), release = path.join(s.root, "release");
   exe(path.join(release, "bin/clean-development"), 'echo "fallback: $*"');
   const command = mk(path.join(s.root, "command"), cliLauncherText(node, release));
   for (const [answer, accepted] of [
-    ["echo v20.12.0; exit", true], ["echo v20.100.1; exit", true], ["echo v21.0.0; exit", true], ["echo v100.1.0; exit", true],
-    ["echo v20.11.9; exit", false], ["echo v18.20.4; exit", false], ["echo v9.99.0; exit", false],
+    ["echo v22.0.0; exit", true], ["echo v22.100.1; exit", true], ["echo v23.0.0; exit", true], ["echo v100.1.0; exit", true],
+    ["echo v21.99.9; exit", false], ["echo v20.99.0; exit", false], ["echo v18.20.4; exit", false], ["echo v9.99.0; exit", false],
     ["exit 0", false], ["echo 'version 18 is not installed'; exit 1", false], ["echo broken >&2; exit 134", false]
   ]) {
     nodeStandIn(node, answer, "recorded");
@@ -51,11 +51,11 @@ test("the release launcher takes the first Node that qualifies, from its list or
   const launcher = relocated(s, "runtime/bin/clean-development", path.join(s.root, "release/bin/clean-development"));
   const cli = path.join(s.root, "release/bin/clean-development.mjs");
   let r = run(s, launcher, ["version"], { PATH: "/nowhere" });
-  assert.equal(r.status, 127); assert.match(r.stderr, /Node\.js 20\.12 or later not found/);
+  assert.equal(r.status, 127); assert.match(r.stderr, /Node\.js 22\.0 or later not found/);
   nodeStandIn(path.join(bin, "node"), "echo v22.1.0; exit", "path");
   nodeStandIn(path.join(s.home, "dev/machine/toolchains/node/current/bin/node"), "echo v18.0.0; exit", "toolchain");
   r = run(s, launcher, ["version"], env); assert.equal(r.stdout, `path: ${cli} version\n`, r.stderr);
-  nodeStandIn(path.join(s.home, ".local/bin/node"), "echo v20.12.0; exit", "local");
+  nodeStandIn(path.join(s.home, ".local/bin/node"), "echo v22.0.0; exit", "local");
   assert.equal(run(s, launcher, ["version"], env).stdout, `local: ${cli} version\n`);
   assert.equal(run(s, launcher, ["version"], { ...env, CLEAN_DEV_NODE: nodeStandIn(path.join(s.root, "own-node"), "echo v24.0.0; exit", "own") }).stdout, `own: ${cli} version\n`);
 });
@@ -107,7 +107,7 @@ test("install.sh repeats what an unusable Node on PATH says, so that a pinned ve
     exe(node, answer);
     const r = run(s, s.install, []);
     assert.equal(r.status, 1); assert.equal(r.stdout, "");
-    assert.ok(r.stderr.includes(node), r.stderr); assert.match(r.stderr, said); assert.match(r.stderr, /Node\.js 20\.12 or later not found/);
+    assert.ok(r.stderr.includes(node), r.stderr); assert.match(r.stderr, said); assert.match(r.stderr, /Node\.js 22\.0 or later not found/);
   }
 });
 

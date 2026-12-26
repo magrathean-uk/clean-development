@@ -4,7 +4,7 @@
   "private": true,
   "description": "Storage routing, a read-only report and approved, Trash-only cleanup for macOS development workstations.",
   "type": "module",
-  "engines": { "node": ">=20.12" },
+  "engines": { "node": ">=22.0" },
   "scripts": {
     "check": "for f in installer.mjs install-lock.mjs runtime/lib/*.mjs runtime/bin/*.mjs scripts/*.mjs test/*.mjs; do node --check \"$f\" || exit 1; done && node scripts/check-release.mjs && node scripts/check-standalone.mjs && zsh -n machine/env.zsh && bash -n machine/env.zsh && sh -n machine/colima && sh -n runtime/bin/cd-hook && sh -n runtime/bin/clean-development && sh -n install.sh && python3 -I -B -c \"import ast,sys; [ast.parse(open(p, encoding='utf-8').read(), p) for p in sys.argv[1:]]\" fragments/merge-hooks.py",
     "test": "node --test test/*.test.mjs && zsh test/env-modes.sh \"$CLEAN_DEV_TEST_DIR/env\""

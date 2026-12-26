@@ -4,7 +4,7 @@ This is contract 3, the public interface of Clean Development. A release number 
 
 The contract covers command forms, flag meanings, exit codes, JSON fields, exported and user variables, policy keys, project schema v2, hook output and installation paths. The wording of text output and messages can change; scripts use the exit codes and `--json`.
 
-The tool runs on macOS workstations with Node.js 20.12 or later. Claude Code and Codex get a hook, OpenCode gets the environment routing. Run a new preview after upgrading.
+The tool runs on macOS workstations with Node.js 22.0 or later. Claude Code and Codex get a hook, OpenCode gets the environment routing. Run a new preview after upgrading.
 
 ## CLI usage
 

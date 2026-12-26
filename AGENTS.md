@@ -1,6 +1,6 @@
 # Working on Clean Development
 
-Clean Development gives macOS workstations storage routing, a read-only report and an approved cleanup. It is ESM JavaScript for Node.js 20.12 or later and has no npm dependencies. The packaged storage policy is an example to edit, not a universal configuration.
+Clean Development gives macOS workstations storage routing, a read-only report and an approved cleanup. It is ESM JavaScript for Node.js 22.0 or later and has no npm dependencies. The packaged storage policy is an example to edit, not a universal configuration.
 
 ## Layout
 

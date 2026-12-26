@@ -5,7 +5,7 @@ import { machineDir, RELEASE_DIR, runtimeRoot, VERSION } from "./conf.mjs";
 const shq = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 // The same line as in install.sh and in the release's launcher, which run without this module. It reads the version in the
 // shell, because a second Node start would slow every command and every session start.
-const NODE_OK = `node_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | { IFS=v. read -r _ major minor _ && { [ "$major" -gt 20 ] || { [ "$major" -eq 20 ] && [ "$minor" -ge 12 ]; }; }; } 2>/dev/null; }`;
+const NODE_OK = `node_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | { IFS=v. read -r _ major minor _ && { [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 0 ]; }; }; } 2>/dev/null; }`;
 
 export function hookShimText(env = process.env, version = VERSION) {
   if (!RELEASE_DIR.test(version)) throw new Error("invalid release version");

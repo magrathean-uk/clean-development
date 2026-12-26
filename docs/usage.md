@@ -8,7 +8,7 @@ Clean Development routes development caches and agent scratch files to configure
 
 It has three parts: routing in `env.zsh`, the `report`, `cleanup`, `layout`, `lanes` and `init` commands, and a SessionStart hook that prints one context line. Nothing runs at the end of a session and nothing deletes files.
 
-- **Node.js 20.12 or later.** There are no npm dependencies and there is no npm package. A coming release will need Node.js 22, because Node.js 20 gets no security fixes any more. Use 22 or later if you can.
+- **Node.js 22.0 or later.** There are no npm dependencies and there is no npm package.
 - **Python 3**, to add the hook to a settings file. For Codex use Python 3.11 or later, which can read `~/.codex/config.toml`.
 - **A `lockf` that accepts a file descriptor.** Cleanup and the full report take their lock with `/usr/bin/lockf`. The current macOS releases, on which the public checks run, have it. To test yours, run this harmless command on a temporary file; it prints `0`:
 
