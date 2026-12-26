@@ -1,9 +1,9 @@
 #!/bin/sh
 # clean-development CLI launcher: finds Node from the installer, standard user installs or PATH.
 rt="${0%/bin/clean-development}"
-node_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | { IFS=v. read -r _ major minor _ && { [ "$major" -gt 20 ] || { [ "$major" -eq 20 ] && [ "$minor" -ge 12 ]; }; }; } 2>/dev/null; }
+node_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | { IFS=v. read -r _ major minor _ && { [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 0 ]; }; }; } 2>/dev/null; }
 for n in "${CLEAN_DEV_NODE:-}" "$HOME/dev/machine/toolchains/node/current/bin/node" "$HOME/.local/bin/node" /opt/homebrew/bin/node /usr/local/bin/node "$(command -v node 2>/dev/null)"; do
   if node_ok "$n"; then exec "$n" "$rt/bin/clean-development.mjs" "$@"; fi
 done
-echo "clean-development: Node.js 20.12 or later not found; set CLEAN_DEV_NODE or install Node on PATH" >&2
+echo "clean-development: Node.js 22.0 or later not found; set CLEAN_DEV_NODE or install Node on PATH" >&2
 exit 127

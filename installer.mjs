@@ -493,7 +493,7 @@ function checkRelease(release, digest, runtime, installerFiles) {
 
 export function installPackage(src, env, { config = false, replaceConfig = false, dryRun = false, harnesses: chosen = [], recordDir, onPhase = () => {} } = {}) {
   const [major, minor] = process.versions.node.split(".").map(Number);
-  if (major < 20 || (major === 20 && minor < 12)) throw new Error("Node >= 20.12 required");
+  if (major < 22 || (major === 22 && minor < 0)) throw new Error("Node >= 22.0 required");
   const home = homeDir(env), machine = path.join(home, "dev", "machine"), owned = ownedFiles(env);
   const runtime = path.join(src, "runtime"), version = fs.readFileSync(path.join(runtime, "VERSION"), "utf8").trim();
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("invalid release version");

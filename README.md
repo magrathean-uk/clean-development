@@ -10,7 +10,7 @@
 - Built for macOS workstations that run Claude Code or Codex. OpenCode gets the environment routing only.
 - Three parts: shell routing in `env.zsh`, the `report`, `cleanup`, `layout`, `lanes` and `init` commands, and a SessionStart hook that prints one context line.
 - Nothing deletes files: `cleanup` moves approved items to the volume Trash, and nothing runs when a session ends.
-- Node.js 20.12 or later, no npm dependencies. A coming release will need Node.js 22, because Node.js 20 gets no security fixes any more. GitHub is the source distribution; there is no npm package.
+- Node.js 22.0 or later, no npm dependencies. GitHub is the source distribution; there is no npm package.
 
 ## Documentation
 

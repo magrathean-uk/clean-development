@@ -10,7 +10,7 @@ Behaviour changes to know before you upgrade:
 - The installer adds the hook only for a harness whose settings folder exists; `--harness claude` or `--harness codex` installs it anyway. It refuses to run as root.
 - The text of the generated README files changed, so the layout check reports each of them once. Run `clean-development layout --write-readmes`.
 - `EXTERNAL_VOLUME_ID` is a new policy key. Older releases treat a policy with it as invalid, so remove the line before a rollback.
-- Node.js 20 gets no security fixes any more. This release still runs on 20.12 or later; a coming release will need Node.js 22.
+- Node.js 22.0 or later is required, up from 20.12, because Node.js 20 gets no security fixes any more. The installer, the installed command and the hook no longer use an older Node.js.
 
 ### Breaking
 

@@ -96,7 +96,7 @@ test("installer skips an unsupported local Node and rejects an invalid explicit 
   assert.match(invalid.stderr, /CLEAN_DEV_NODE is not executable/);
   const unsupported = await dryRun(s.root, { ...env, CLEAN_DEV_NODE: oldNode }, "unsupported override");
   assert.equal(unsupported.status, 1);
-  assert.match(unsupported.stderr, /CLEAN_DEV_NODE must be Node\.js 20\.12 or later/);
+  assert.match(unsupported.stderr, /CLEAN_DEV_NODE must be Node\.js 22\.0 or later/);
 });
 
 test("stable hook shim exits successfully when its Node-backed launcher fails", () => {

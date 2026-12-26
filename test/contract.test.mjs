@@ -366,7 +366,7 @@ test("contract exit codes and their causes from success, failure and retry fixtu
     const run = spawnSync("/bin/sh", [path.join(s.root, "launchers", name), ...args], {
       cwd: s.root, env: { HOME: s.home, PATH: path.join(s.root, "no-node-on-path") }, encoding: "utf8", timeout: 15000
     });
-    expect(run, code, cause, /Node.js 20.12 or later not found/);
+    expect(run, code, cause, /Node.js 22.0 or later not found/);
   }
   // The suite may run as root in a container; install.sh refuses that first, so the fixture answers for another user.
   const id = mk(path.join(s.root, "stand-in/id"), "#!/bin/sh\necho 501\n");
