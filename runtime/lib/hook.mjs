@@ -10,11 +10,11 @@ function policyNote(conf) {
 }
 
 // Cheap layout checks only (top-level entries, README drift, Git repositories two levels deep); never fails the line.
-function layoutNote(conf, env) {
-  if (!conf.valid) return "";
-  if (conf.layoutErrors.length) return "; layout: invalid, run clean-development layout --check";
+function layoutNote(env, storage) {
+  if (!storage.conf.valid) return "";
+  if (storage.conf.layoutErrors.length) return "; layout: invalid, run clean-development layout --check";
   try {
-    const n = checkLayout(env, { cheap: true }).findings.length;
+    const n = checkLayout(env, { cheap: true, storage }).findings.length;
     return n ? `; layout: ${n} finding${n === 1 ? "" : "s"}, run clean-development layout --check` : "";
   } catch { return ""; }
 }
@@ -25,7 +25,8 @@ function lanesNote(cwd) {
 }
 
 export function contextText(env = process.env, freeOf = freeBytes, cwd) {
-  const { conf, home, mode, root } = context(env);
+  const storage = context(env);
+  const { conf, home, mode, root } = storage;
   const free = freeOf(root) ?? freeOf(mode === "internal" ? home : conf.mountPoint);
-  return `clean-development: mode=${mode}; root=${visible(root)}; free=${formatGiB(free)}${policyNote(conf)}${layoutNote(conf, env)}${lanesNote(cwd)}`;
+  return `clean-development: mode=${mode}; root=${visible(root)}; free=${formatGiB(free)}${policyNote(conf)}${layoutNote(env, storage)}${lanesNote(cwd)}`;
 }
