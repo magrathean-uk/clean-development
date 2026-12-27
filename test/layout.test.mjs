@@ -201,6 +201,18 @@ test("the size check reads whole folders and notes what it could not read", () =
   assert.deepEqual(kinds(r), [`oversize ${record}`]);
 });
 
+test("a folder that several size entries name is measured once", () => {
+  for (const entries of ["records/app records/*", "records/* records/app", "records/app records/app records/zen"]) {
+    const s = layoutSim(), records = path.join(s.home, "dev/records");
+    fs.writeFileSync(s.config, fs.readFileSync(s.config, "utf8").replace(/^DEV_SIZE_DIRS=.*$/m, `DEV_SIZE_DIRS="${entries}"`));
+    const large = ["app", "zen"].map((name) => mk(path.join(records, name, "large"), ""));
+    for (const file of large) fs.truncateSync(file, 501 * 1024 * 1024);
+    // One entry of the budget for each folder.
+    const found = checkLayout(s.env, { limits: { sizeBudget: 2 } }).findings.filter((f) => f.kind === "oversize");
+    assert.deepEqual(found.map((f) => f.path).sort(), large, entries);
+  }
+});
+
 test("a cut, unreadable or missing root or work folder makes the inspection partial", () => {
   const { s, task } = inspected();
   const dev = path.join(s.home, "dev"), jobs = path.dirname(path.dirname(task));

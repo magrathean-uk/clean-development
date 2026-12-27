@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { stateDir, VERSION } from "./conf.mjs";
 import { context, freeBytes } from "./storage.mjs";
-import { BudgetError, inside, lstatOrNull, realPath, walk } from "./fsutil.mjs";
+import { BudgetError, directoryEntries, inside, lstatOrNull, realPath, walk } from "./fsutil.mjs";
 import { formatBytes, formatRows, UNAVAILABLE, visible } from "./format.mjs";
 
 // Every variable that env.zsh points into the cache root.
@@ -45,10 +45,11 @@ const OVERRIDE = "outside root; set outside env.zsh, in a start-up file or by a 
 
 const realOrNull = (item) => { try { return realPath(item); } catch { return null; } };
 
-// A walk that leaves out the storage roots inside item: the report measures those on their own.
-function sizeWithout(item, roots, deadline) {
+// A walk that leaves out the storage roots inside item: the report measures those on their own. It can take several walks,
+// which share `linked`, so that a hard-linked file counts once in the whole measurement.
+function sizeWithout(item, roots, deadline, linked = new Set()) {
   const inner = roots.filter((root) => inside(item, root));
-  if (!inner.length) return walk(item, { deadline, boundDirectoryReads: true, lenient: true });
+  if (!inner.length) return walk(item, { deadline, boundDirectoryReads: true, lenient: true, linked });
   if (performance.now() >= deadline) throw new BudgetError("time", { bytes: 0, allocated: 0, count: 0, newest: 0 });
   const st = fs.lstatSync(item);
   const total = { bytes: 0, allocated: st.blocks * 512, count: 1, newest: Math.max(st.mtimeMs, st.ctimeMs), unreadable: 0 };
@@ -59,7 +60,7 @@ function sizeWithout(item, roots, deadline) {
   for (const name of fs.readdirSync(item)) {
     const child = path.join(item, name);
     if (inner.includes(child)) continue;
-    try { add(sizeWithout(child, inner, deadline)); } catch (e) {
+    try { add(sizeWithout(child, inner, deadline, linked)); } catch (e) {
       if (e instanceof BudgetError) { add(e.partial); throw new BudgetError(e.reason, total); }
       if (e.code === "EACCES" || e.code === "EPERM") total.unreadable++;
       else if (e.code !== "ENOENT" && e.code !== "ENOTDIR") throw e;
@@ -103,6 +104,7 @@ function escapedCaches(c, roots) {
 // cleanup never offers them; the report says what they take. A folder that could not be read to the end is not counted.
 function idleSessions(roots, own, deadline) {
   const sum = { count: 0, bytes: 0, allocated: 0, oldest: null }, cutoff = Date.now() - SESSION_IDLE_DAYS * 86400000;
+  const linked = new Set();
   let unread = 0;
   const attempt = (read) => {
     try { return read(); } catch (e) {
@@ -114,12 +116,15 @@ function idleSessions(roots, own, deadline) {
   try {
     for (const root of roots) for (const kind of ["scratch", "builds"]) {
       const dir = path.join(root, kind);
-      for (const entry of attempt(() => fs.readdirSync(dir, { withFileTypes: true })) ?? []) {
+      for (const entry of attempt(() => directoryEntries(dir, deadline)) ?? []) {
         if (!entry.isDirectory() || !SESSION_FOLDER.test(entry.name) || entry.name === own) continue;
+        // A folder that is not counted must not take a shared file away from one that is.
+        const files = new Set(), seen = { has: (file) => linked.has(file) || files.has(file), add: (file) => files.add(file) };
         const size = attempt(() => walk(path.join(dir, entry.name),
-          { deadline, boundDirectoryReads: true, lenient: true, newerThan: cutoff }));
+          { deadline, boundDirectoryReads: true, lenient: true, newerThan: cutoff, linked: seen }));
         if (!size || size.recent) continue;
         if (size.unreadable) { unread++; continue; }
+        for (const file of files) linked.add(file);
         sum.count++; sum.bytes += size.bytes; sum.allocated += size.allocated;
         sum.oldest = Math.min(sum.oldest ?? Infinity, size.newest);
       }
