@@ -3,6 +3,7 @@
 ## 2026.12.3 - 27 December 2026
 
 - Node.js 22.0 or later is required, up from 20.12, because Node.js 20 gets no security fixes any more. The installer, the installed command and the hook no longer use an older Node.js.
+- The installer reads the receipts of earlier installs once before it takes its lock, not twice, and once more under the lock.
 
 ## 2026.12.2 - 23 December 2026
 

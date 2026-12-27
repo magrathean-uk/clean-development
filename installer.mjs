@@ -301,9 +301,9 @@ function receipts(env) {
   return fs.readdirSync(root).sort().flatMap((id) => { const found = readReceipt(path.join(root, id)); return found ? [{ id, ...found }] : []; });
 }
 const recoverCommand = (env, id) => installerCommand(env, `--recover ${id}`);
-// What has to be finished before another install, or null.
-function pendingTransaction(env) {
-  for (const found of receipts(env)) {
+// What has to be finished before another install, or null. history: receipts(env), which reads every receipt.
+function pendingTransaction(env, history) {
+  for (const found of history) {
     const { id, file, receipt, problem } = found;
     if (problem) return { id, status: "unreadable", receipt: file, recover: null, message: damagedReceipt(found) };
     if (!FINISHED.includes(receipt.status)) return { id, status: receipt.status, receipt: file, recover: recoverCommand(env, id),
@@ -313,8 +313,8 @@ function pendingTransaction(env) {
   return null;
 }
 // The bytes that the last committed install left at each path.
-function installedHashes(env) {
-  return new Map(receipts(env).filter(({ receipt }) => receipt?.status === "committed")
+function installedHashes(history) {
+  return new Map(history.filter(({ receipt }) => receipt?.status === "committed")
     .flatMap(({ receipt }) => receipt.files.map((entry) => [entry.path, entry.afterHash])));
 }
 
@@ -507,7 +507,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   if (!safeDirectory(home, machine)) throw unsafePath("unsafe machine directory topology", home, machine);
   if (!safeDirectory(home, stateDir(env)) || !safeDirectory(home, path.dirname(dest))) throw new Error("unsafe install state/runtime topology");
   const installed = checkRelease(dest, digest, runtime, installerFiles);
-  const notes = [...conf.warnings], pending = pendingTransaction(env);
+  const history = receipts(env), notes = [...conf.warnings], pending = pendingTransaction(env, history);
   if (pending) notes.push(pending.message);
   const files = [{ path: owned.launcher, data: cliLauncherText(nodePath(env), dest), mode: 0o755 },
     { path: owned.shim, data: hookShimText(env, version), mode: 0o755 }];
@@ -549,7 +549,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   const loose = looseEntries(env, dest);
   if (loose.length) notes.push(`write permission for other accounts is taken away from ${loose[0].path}${loose.length > 1 ? ` and ${loose.length - 1} more` : ""}`);
   // An install replaces these files whole, so an edit in them must not disappear without a word.
-  const last = installedHashes(env);
+  let last = installedHashes(history);
   const replacesEdit = (file, bytes) => !file.createOnly && !file.plannedBefore && bytes !== null && hash(bytes) !== hash(file.data) && hash(bytes) !== last.get(file.path);
   const editNote = (file, copy) => `replaces local changes: ${file.path}; ${copy}${file.path === owned.environment ? `. Settings of this Mac belong in ${owned.privateEnvironment}` : ""}`;
   const plan = { version, digest, digestAlgorithm: DIGEST_ALGORITHM, runtime: dest,
@@ -563,8 +563,10 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   requireStateFs(env);
   recoverStrandedGuard(env, { explicit: false });
   return withInstallLock(env, { explicit: false }, () => {
-    const unfinished = pendingTransaction(env);
+    // Another install can have run since the preflight, so what counts is read again under the lock.
+    const current = receipts(env), unfinished = pendingTransaction(env, current);
     if (unfinished) throw new Error(unfinished.message);
+    last = installedHashes(current);
     for (const entry of loose) try { fs.chmodSync(entry.path, entry.mode); } catch (e) { if (e.code !== "ENOENT") throw e; }
     const root = receiptsDir(env);
     const id = transactionId(lstatOrNull(root) ? fs.readdirSync(root) : []), dir = path.join(root, id);

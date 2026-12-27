@@ -216,6 +216,45 @@ nodeTest("a preview names the unfinished transaction, or the receipt that nobody
   }
 });
 
+// Receipts of committed installs, the last one unfinished if asked for.
+function catalogue(s, count, unfinished = false) {
+  return Array.from({ length: count }, (_, i) => mk(receiptOf(s, `2026-01-01T00-00-00-00${i}Z-fixture`),
+    JSON.stringify({ status: unfinished && i === count - 1 ? "activating" : "committed", files: [] })));
+}
+// How often fn reads each of the files.
+function readsOf(t, files, fn) {
+  const { readFileSync } = fs, reads = new Map(files.map((file) => [file, 0]));
+  t.mock.method(fs, "readFileSync", (file, ...rest) => { if (reads.has(file)) reads.set(file, reads.get(file) + 1); return readFileSync(file, ...rest); });
+  try { fn(); } finally { t.mock.restoreAll(); }
+  return [...reads.values()];
+}
+nodeTest("a preview reads each receipt once and still names an unfinished one and a local change", (t) => {
+  for (const unfinished of [false, true]) {
+    const s = sim({ mounted: false }), wrapper = mk(path.join(s.home, "dev/machine/bin/clean-development"), "mine\n"), files = catalogue(s, 3, unfinished);
+    let plan;
+    assert.deepEqual(readsOf(t, files, () => { plan = installPackage(plugin, s.env, { dryRun: true }); }), [1, 1, 1]);
+    assert.equal(plan.pending?.status ?? null, unfinished ? "activating" : null);
+    assert.ok(plan.notes.some((note) => note.startsWith(`replaces local changes: ${wrapper};`)));
+    // What the last committed install left there is no local change.
+    fs.writeFileSync(files[0], JSON.stringify({ status: "committed", files: [{ path: wrapper, afterHash: sha("mine\n") }] }));
+    assert.ok(!installPackage(plugin, s.env, { dryRun: true }).notes.some((note) => note.startsWith("replaces local changes")));
+  }
+});
+
+test("an install reads the receipts again under the lock, and what appeared since the preflight counts", (t) => {
+  const s = sim({ mounted: false }), files = catalogue(s, 3), wrapper = path.join(s.home, "dev/machine/bin/clean-development");
+  assert.deepEqual(readsOf(t, files, () => installPackage(plugin, s.env)), [2, 2, 2]);
+  const before = fs.readFileSync(wrapper);
+  const late = receiptOf(s, "9999-01-01T00-00-00-000Z-fixture");
+  const receipt = (status) => (phase) => { if (phase === "preflight") mk(late, JSON.stringify({ status, files: [{ path: wrapper, afterHash: sha("theirs\n") }] })); };
+  assert.throws(() => installPackage(plugin, s.env, { onPhase: receipt("activating") }), /unfinished install transaction 9999-\S+ \(activating\)/);
+  assert.deepEqual(fs.readFileSync(wrapper), before);
+  // Another install that was committed in between: its file is no local change.
+  fs.writeFileSync(wrapper, "theirs\n");
+  const { notes } = installPackage(plugin, s.env, { onPhase: receipt("committed") });
+  assert.ok(!notes.some((note) => note.startsWith("replaces local changes")), notes.join("\n"));
+});
+
 nodeTest("a preview plans hooks only for a harness that has a settings folder", () => {
   const s = sim({ mounted: false }), hooks = [".claude/settings.json", ".codex/hooks.json"].map((name) => path.join(s.home, name));
   const plain = installPackage(plugin, s.env, { dryRun: true });
