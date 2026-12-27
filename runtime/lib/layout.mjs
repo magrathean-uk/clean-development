@@ -4,15 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { formatBytes, visible } from "./format.mjs";
-import { inside, realPath, writeFileAtomic } from "./fsutil.mjs";
+import { inside, lstatOrNull as lstat, realPath, writeFileAtomic } from "./fsutil.mjs";
 import { ignoreMatcher } from "./conf.mjs";
 import { context, plainPath } from "./storage.mjs";
 
 export { ignoreMatcher };
 
 const DAY = 86400000;
-export const IDLE_DAYS = 14;
-export const SIZE_LIMIT = 500 * 1024 * 1024;
+const IDLE_DAYS = 14;
+const SIZE_LIMIT = 500 * 1024 * 1024;
 const SIZE_BUDGET = 300000;     // entries visited by the whole size scan
 const IDLE_BUDGET = 20000;      // entries visited per work folder
 const IDLE_TOTAL = 300000;      // entries visited in all work folders together
@@ -31,9 +31,8 @@ function list(dir, ignored, limit) {
     return { names: names.slice(0, limit), complete: names.length <= limit };
   } catch (e) { return { names: [], complete: false, error: e }; }
 }
-const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
 
-export function layoutRoots(conf, home) {
+function layoutRoots(conf, home) {
   const ignored = ignoreMatcher(conf);
   return {
     ignored,
@@ -112,9 +111,8 @@ const plain = (text) => String(text).replace(/[\\<]|&(?=#?[A-Za-z0-9]+;)/g, "\\$
 // The same in a table, where a bar ends the cell.
 const cell = (text) => String(text).replace(/[\\<|]|&(?=#?[A-Za-z0-9]+;)/g, "\\$&");
 
-function readmeBody(conf, home, rootName) {
-  const { roots } = layoutRoots(conf, home);
-  const self = roots.find((r) => r.name === rootName), other = roots.find((r) => r.name !== rootName);
+function readmeBody(conf, roots, self) {
+  const other = roots.find((r) => r !== self);
   const otherNames = new Set(other.entries.map((e) => e.name)), selfNames = new Set(self.entries.map((e) => e.name));
   const both = `${roots[0].label} and ${roots[1].label}`;
   const rows = [
@@ -204,9 +202,8 @@ function expand(root, pattern, ignored, names) {
 
 // cheap: no size scan and no idle walk (SessionStart). limits: smaller bounds for tests. Throws on invalid policy or
 // layout entries.
-export function checkLayout(env = process.env, { cheap = false, now = Date.now(),
+export function checkLayout(env = process.env, { cheap = false, now = Date.now(), storage: c = context(env),
   limits: { sizeBudget = SIZE_BUDGET, idleBudget = IDLE_BUDGET, idleTotal = IDLE_TOTAL, listingLimit = LISTING_LIMIT } = {} } = {}) {
-  const c = context(env);
   if (!c.conf.valid) throw new Error(`invalid storage policy: ${c.conf.errors.join("; ")}`);
   if (c.conf.layoutErrors.length) throw new Error(`invalid layout: ${c.conf.layoutErrors.join("; ")}`);
   const result = { roots: [], findings: [], info: [], notes: [] };
@@ -247,10 +244,7 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
   };
   // Link resolution stops at an ignored name inside any root the ignore lists cover.
   const scopes = [...roots.map((r) => r.path), ...c.works, c.conf.internalRoot, c.conf.externalCache].map(realOrSelf);
-  // Declared folders of every reachable root, resolved by the same rule (never through an ignored name), for
-  // compatibility links.
-  const declared = active.flatMap((r) => r.entries.map((e) => path.join(r.path, e.name)))
-    .map((p) => resolveLink(p, anyIgnored, scopes).target ?? null).filter(Boolean);
+  let declared;
   const allow = c.conf.DEV_DOT_ALLOW;
   for (const r of active) {
     const known = new Set([...r.entries.map((e) => e.name), "README.md", ...(r.path === c.conf.mountPoint ? VOLUME_FOLDERS : [])]);
@@ -268,6 +262,11 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
           continue;
         }
         const target = resolved.target ?? null;
+        // Only a possible compatibility link needs the declared targets. Resolve them once, respecting ignored names.
+        if (target && !declared) {
+          declared = active.flatMap((root) => root.entries.map((entry) => path.join(root.path, entry.name)))
+            .map((dir) => resolveLink(dir, anyIgnored, scopes).target).filter(Boolean);
+        }
         if (target && declared.some((d) => inside(d, target))) result.info.push({ kind: "compat-link", path: p, detail: `links to ${target}` });
         else finding("unknown-entry", p, target ? `symlink to ${target}` : "broken symlink");
       } else finding("unknown-entry", p, st.isDirectory() ? "directory not in the layout" : "file not in the layout");
@@ -277,7 +276,7 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
     const readme = path.join(r.path, "README.md"), resolved = resolveLink(readme, anyIgnored, scopes);
     if (resolved.ignored) continue;
     if (lstat(readme)?.isSymbolicLink()) { finding("readme-drift", readme, "README.md is a link; replace it with a regular file"); continue; }
-    const body = readmeBody(c.conf, c.home, r.name);
+    const body = readmeBody(c.conf, roots, r);
     try {
       const current = existingReadme(readme);
       if (current === null) finding("readme-drift", readme, "missing; run clean-development layout --write-readmes");
@@ -386,7 +385,7 @@ export function writeReadmes(env = process.env) {
     if (opened.problem) { say(`note: ${opened.problem}; ${file} not written`, opened.blocked ? 1 : 0); continue; }
     if (ignored("README.md")) { say(`note: README.md is an ignored name; ${file} not written`); continue; }
     if (lstat(file)?.isSymbolicLink()) { say(`note: ${file} is a link and was left alone; replace it with a regular file`, 1); continue; }
-    const body = readmeBody(c.conf, c.home, r.name), text = managedReadme(body);
+    const body = readmeBody(c.conf, roots, r), text = managedReadme(body);
     let current, mode;
     try {
       current = existingReadme(file);
