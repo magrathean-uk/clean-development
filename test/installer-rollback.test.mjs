@@ -211,6 +211,22 @@ nodeTest("the shim stays while any settings file calls it, in every JSON spellin
   }
 });
 
+nodeTest("a pipe in the place of a settings file does not hold up a rollback, and a linked file still counts", () => {
+  for (const kind of ["pipe", "link", "broken link"]) {
+    const s = sim({ mounted: false }), shim = mk(hookShimPath(s.env), "shim"), file = path.join(s.home, ".claude/settings.json"), dir = path.join(s.root, "receipt");
+    fs.chmodSync(shim, 0o600); fs.mkdirSync(path.dirname(file));
+    if (kind === "pipe") assert.equal(spawnSync("mkfifo", [file]).status, 0);
+    else fs.symlinkSync(kind === "link" ? mk(path.join(s.root, "dotfiles.json"), JSON.stringify({ hooks: { SessionStart: [hookGroup("claude")] } })) : "gone", file);
+    const journal = mk(path.join(dir, "journal.json"), JSON.stringify({ id: "receipt", status: "committed", files: [entry(shim, 0, null, "shim")] }));
+    // In a process of its own, because a read that waits for a writer would never come back.
+    const code = `import fs from "node:fs"; const { restore } = await import(process.argv[1]);
+      console.log(JSON.stringify(restore(JSON.parse(fs.readFileSync(process.argv[2], "utf8")), process.argv[3], process.env)));`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code, pathToFileURL(path.join(plugin, "installer.mjs")).href, journal, dir], { env: s.env, encoding: "utf8", timeout: 15000 });
+    assert.equal(run.status, 0, `${kind}: ${run.error ?? run.stderr}`);
+    assert.deepEqual(JSON.parse(run.stdout).preserved, kind === "broken link" ? [] : [shim], kind);
+  }
+});
+
 nodeTest("the shim stays while a settings file cannot be judged", () => {
   for (const [text, stays] of [["{ broken", true], ['{"model": "x"} // note', true], ["", false], ["\uFEFF{}\n", false]]) {
     const s = sim({ mounted: false }), shim = mk(hookShimPath(s.env), "shim"), file = mk(path.join(s.home, ".claude/settings.json"), text);
@@ -263,6 +279,21 @@ test("a storage.conf that appears during an install stays and applies, and only 
     assert.equal(undone.status, 0, undone.stderr);
     assert.equal(fs.readFileSync(s.config, "utf8"), mine, `${name}: a rollback keeps it or brings it back`);
   }
+});
+
+test("a new storage.conf that equals the packaged one is still the user's", (t) => {
+  const s = sim({ mounted: false }), packaged = fs.readFileSync(path.join(plugin, "machine/storage.conf")), mkdir = fs.mkdirSync;
+  fs.unlinkSync(s.config);
+  // Between the look under the lock and the reading of the files for the receipt.
+  t.mock.method(fs, "mkdirSync", (dir, ...rest) => {
+    if (/installations\/[^/]+\/files$/.test(dir)) { fs.writeFileSync(s.config, packaged); fs.chmodSync(s.config, 0o644); }
+    return mkdir(dir, ...rest);
+  });
+  const result = installPackage(plugin, s.env, { config: true }), receipt = JSON.parse(fs.readFileSync(result.receipt, "utf8"));
+  assert.deepEqual([result.policy, receipt.policy], [POLICY.kept, POLICY.kept]);
+  assert.ok(result.notes.some((note) => note.startsWith(`${s.config} was created during the install and stays`)), result.notes.join("\n"));
+  assert.equal(rollback(s, receipt.id).status, 0);
+  assert.deepEqual(fs.readFileSync(s.config), packaged);
 });
 
 test("a rollback on a real installation keeps a changed hook entry, and removes the shim once the entry is gone", () => {

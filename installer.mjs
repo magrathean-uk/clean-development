@@ -457,7 +457,11 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
 function shimCaller(file) {
   const calls = "still calls it", unclear = "cannot be read and may still call it";
   let text;
-  try { text = fs.readFileSync(file, "utf8"); } catch (e) { return ["ENOENT", "ENOTDIR"].includes(e.code) ? null : unclear; }
+  try {
+    // A pipe would hold up the rollback. A link to a regular file is fine, because the harness follows it too.
+    if (!fs.statSync(file).isFile()) return unclear;
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) { return ["ENOENT", "ENOTDIR"].includes(e.code) ? null : unclear; }
   if (text.includes(HOOK_FILE)) return calls;
   try { return JSON.stringify(JSON.parse(text.replace(/^\uFEFF/, ""))).includes(HOOK_FILE) ? calls : null; }
   catch { return text.trim() ? unclear : null; }
@@ -667,7 +671,8 @@ export function installPackage(src, env, { config = false, replaceConfig = false
         }
         onPhase(`file-${index}`);
       }
-      if (journal.files.some((entry) => entry.path === owned.policy && !entry.intent && !unchangedEntry(entry))) {
+      // Also when the new file happens to be the packaged one: it is the user's, and a rollback leaves it.
+      if (journal.files.some((entry) => entry.path === owned.policy && entry.createOnly && !entry.intent)) {
         keepPolicy();
         journal.policy = plan.policy;
       }
