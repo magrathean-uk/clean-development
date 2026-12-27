@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mk, plugin, runtime, sim } from "./helpers.mjs";
+import { pathToFileURL } from "node:url";
+import { cli, hook, mk, NO_MAINTENANCE, plugin, runtime, sim, snapshot } from "./helpers.mjs";
 import { validateLanes, validateV2, interpretConfig, loadProjectConfig } from "../runtime/lib/project.mjs";
 import { laneCommands, laneSegment, projectName, projectRoot } from "../runtime/lib/lanes.mjs";
 
@@ -27,7 +29,7 @@ function runners(s, value) {
   mk(f, typeof value === "string" ? value : JSON.stringify(value)); return f;
 }
 const lanesCli = (s, args, cwd) => spawnSync(process.execPath, [path.join(runtime, "bin", "clean-development.mjs"), "lanes", ...args],
-  { cwd: cwd ?? s.root, env: s.env, encoding: "utf8", timeout: 15000 });
+  { cwd: cwd ?? s.cwd, env: s.env, encoding: "utf8", timeout: 15000 });
 const os_tmp = () => fs.realpathSync("/");
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 
@@ -250,7 +252,8 @@ test("SessionStart segment: present, none declared, absent, disabled, invalid", 
   assert.match(line(project(s, { ...BASE, lanes: { ui: { host: "mac", cmd: "x" } } }, "e")), /; lanes: invalid, run clean-development lanes --check$/);
   assert.doesNotMatch(line(project(s, { schemaVersion: 1, enabled: true }, "v1")), /lanes: linux/);
   assert.equal(line(project(s, { schemaVersion: 1, enabled: false }, "v1off")).includes("; lanes:"), false);
-  assert.doesNotMatch(line(s.root), /; lanes:/);
+  // A repository without a project file, and a folder in no repository at all.
+  for (const dir of [s.cwd, os_tmp()]) assert.doesNotMatch(line(dir), /; lanes:/);
 });
 
 test("the hook never throws on broken project files and keeps the single-line envelope", () => {
@@ -265,7 +268,45 @@ test("the hook never throws on broken project files and keeps the single-line en
   const dir = project(s, null, "dirfile"); fs.mkdirSync(path.join(dir, ".clean-development.json"));
   assert.match(laneSegment(dir), /^; lanes: invalid/);
   assert.equal(laneSegment("/nonexistent/path/x"), "");
-  assert.equal(projectRoot(path.join(s.root, "nowhere")), path.join(s.root, "nowhere"));
+  // The nearest repository above, or the folder itself when there is none.
+  assert.equal(projectRoot(path.join(s.cwd, "nowhere")), s.cwd);
+  assert.equal(projectRoot("/nonexistent/path/x"), "/nonexistent/path/x");
+});
+
+test("a repository around the fixtures changes no result and is not changed, but a folder without a repository belongs to it", () => {
+  const name = `outer-${randomUUID()}`, outer = path.join(process.env.CLEAN_DEV_TEST_DIR, name), parent = path.join(name, "fixtures");
+  const file = mk(path.join(outer, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { outer: { host: "windows", cmd: "outer" } } }));
+  // A real one: Git answers for it when cleanup asks about a link in a project that is no repository.
+  const gitEnv = { ...sim({ mounted: false }).env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  assert.equal(spawnSync("git", [...NO_MAINTENANCE, "init", "-q", outer], { env: gitEnv }).status, 0);
+  const outerState = () => [snapshot(path.join(outer, ".git")), snapshot(file), fs.readdirSync(outer).sort()];
+  const observe = (options) => {
+    const s = sim({ mounted: false, ...options }), dir = project(s, { ...BASE, lanes: LANES }), app = path.join(s.home, "dev/source/app");
+    mk(path.join(s.home, "dev/work/jobs/app/done/.done"));
+    mk(path.join(s.int, "builds/app/file"));
+    mk(path.join(app, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, buildDirs: [".build"] }));
+    fs.symlinkSync(path.join(s.int, "builds/app"), path.join(app, ".build"));
+    const clock = mk(path.join(s.root, "clock.mjs"), `Date.now = () => ${Date.now() + 40 * 86400000};\n`);
+    s.env.NODE_OPTIONS = `--import=${pathToFileURL(clock).href}`;
+    const run = (r) => [r.status, `${r.stdout}${r.stderr}`.replaceAll(s.root, "<root>").replace(/free=[^;"]*/, "free=")];
+    const cleanup = JSON.parse(cli(s, ["cleanup", "--project", app, "--json"]).stdout);
+    return { s, results: {
+      noFile: run(cli(s, ["lanes"])), check: run(cli(s, ["lanes", "--check"])), init: run(cli(s, ["init"])), line: run(hook(s, "session-start", "claude")),
+      lanes: run(cli({ ...s, cwd: dir }, ["lanes", "--json"])), projectLine: run(hook({ ...s, cwd: dir }, "session-start", "codex")),
+      cleanup: { items: cleanup.items.map((item) => [item.kind, path.relative(s.root, item.path)]), skipped: cleanup.skipped.map((text) => text.replaceAll(s.root, "<root>")) }
+    } };
+  };
+  fs.mkdirSync(path.join(outer, "fixtures"));
+  const before = outerState(), alone = observe({}), within = observe({ parent });
+  assert.deepEqual(within.results, alone.results);
+  assert.match(alone.results.noFile[1], /^no \.clean-development\.json in <root>\/checkout$/m);
+  assert.match(alone.results.projectLine[1], /; lanes: linux 1, windows 1, mac 1"/);
+  assert.deepEqual(alone.results.cleanup.items.map(([, item]) => item).sort(), ["home/dev/machine/cache/builds/app", "home/dev/work/jobs/app/done"]);
+  // The lookup itself does go up to the next repository.
+  const { s } = within, found = JSON.parse(cli({ ...s, cwd: s.root }, ["lanes", "--json"]).stdout);
+  assert.deepEqual([found.project, found.lanes.map((lane) => lane.name)], [fs.realpathSync(outer), ["outer"]]);
+  assert.match(context(hook({ ...s, cwd: s.root }, "session-start", "claude")), /; lanes: linux 0, windows 1, mac 0$/);
+  assert.deepEqual(outerState(), before);
 });
 
 test("hook latency with a lanes project", () => {

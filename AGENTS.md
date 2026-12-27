@@ -39,7 +39,7 @@ Clean Development gives macOS workstations storage routing, a read-only report a
 - `skills/clean-development/SKILL.md` is the text that agents follow on users' machines. `plugin.json`, `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` package it. Installing the plugin installs neither the runtime nor the hooks.
 - `schemas/project-config.schema.json` defines schema v2 of `.clean-development.json`: `enabled`, `heavy`, `buildDirs`, `depDirs`, `notes` and `lanes`. The reader also accepts v1.
 - `docs/` holds the usage guide, the install-and-undo walkthrough and the policy snippet; raise the number in the snippet's marker whenever its text changes. `CONTRACT.md` is the public interface.
-- `test/` holds the suite; `sim()` in `test/helpers.mjs` builds the made-up homes and volumes.
+- `test/` holds the suite; `sim()` in `test/helpers.mjs` builds the made-up homes and volumes, and a checkout of its own as the working folder.
   - `contract.test.mjs`: the contract and the document guard against the code. `release.test.mjs`: the release digest and the check against the tag.
   - `policy-cases.test.mjs`: one table of policies for both readers. `policy.test.mjs`: errors, warnings and drive selection. `env-modes.sh`: `env.zsh` in both modes.
   - `cleanup.test.mjs`, `cleanup-reasons.test.mjs`, `apply.test.mjs` and `scan-safety.test.mjs`: what is offered, the reasons, the moves, and locks, signals and budgets.

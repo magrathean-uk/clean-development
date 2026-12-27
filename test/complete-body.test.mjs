@@ -10,11 +10,9 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { probeLock, readHeldBody } from "../install-lock.mjs";
 import { plugin, sim } from "./helpers.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 const darwinOnly = process.platform === "darwin" ? false : "Darwin-only: runs the real installer and needs the kernel flock on APFS";
 
 // Four incomplete bodies, each after a complete record.

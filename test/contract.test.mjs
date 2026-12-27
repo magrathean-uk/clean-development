@@ -282,7 +282,7 @@ test("contract CLI usage and option inventory", () => {
   equalSet(flags(cliSource), flags(section(text, "CLI usage")), "contract CLI flags");
   const installerCases = [...installSource.matchAll(/case "(-[^\"]+)":/g)].map((m) => m[1]);
   equalSet(new Set(installerCases), flags(section(text, "Installer usage")), "contract installer flags");
-  const dir = path.join(s.root, "-directory"); fs.mkdirSync(dir);
+  const dir = path.join(s.cwd, "-directory"); fs.mkdirSync(dir);
   assert.equal(cli(s, ["init", "--", "-directory"]).status, 0);
 });
 
@@ -323,7 +323,7 @@ test("contract exit codes and their causes from success, failure and retry fixtu
   fs.writeFileSync(s.config, policy);
   expect(cli(s, ["lanes", "--check"]), 1, "lanes check", /no \.clean-development\.json/);
   expect(cli(s, ["init", "--write"]), 0, "Successful operation");
-  const file = path.join(s.root, ".clean-development.json"), before = fs.readFileSync(file);
+  const file = path.join(s.cwd, ".clean-development.json"), before = fs.readFileSync(file);
   expect(cli(s, ["init", "--write"]), 1, "init kept an existing file", /exists; retaining/);
   assert.deepEqual(fs.readFileSync(file), before);
   fs.writeFileSync(file, "{bad");
@@ -443,13 +443,13 @@ test("contract cleanup JSON includes preview, move, failure and refusal branches
 
 test("contract lanes JSON includes runners, fallbacks and a missing command", () => {
   const s = fixture();
-  mk(path.join(s.root, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: {
+  mk(path.join(s.cwd, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: {
     test: { host: "linux", cmd: "make test" }, build: { host: "windows", cmd: "make" }, ui: { host: "mac", cmd: "make ui", reason: "needs a screen" } } }));
   mk(path.join(s.home, ".config/clean-development/runners.json"), JSON.stringify({ linux: ["one {project} -- {cmd}", "two"], windows: ["no $HOME"] }));
   const result = json(cli(s, ["lanes", "--json"]));
   assert.deepEqual(result.lanes.map((lane) => [lane.runner, lane.command === null, lane.fallbacks.length]), [[true, false, 1], [false, true, 0], [false, false, 0]]);
   const ok = json(cli(s, ["lanes", "--check", "--json"]));
-  fs.unlinkSync(path.join(s.root, ".clean-development.json"));
+  fs.unlinkSync(path.join(s.cwd, ".clean-development.json"));
   const none = json(cli(s, ["lanes", "--check", "--json"]), 1);
   checkShapes({ lanes: [result, json(cli(s, ["lanes", "--json"]))], lane: result.lanes, "lanes-check": [ok, none] });
 });

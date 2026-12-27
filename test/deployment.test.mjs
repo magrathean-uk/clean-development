@@ -14,6 +14,12 @@ const test = process.platform === "darwin" ? nodeTest : (name, ...a) => { const 
 const root = path.dirname(plugin);
 const python = process.env.CLEAN_DEV_TEST_PYTHON || ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].find((p) => fs.existsSync(p) && spawnSync(p, ["-I", "-c", "import tomllib"]).status === 0) || "python3";
 
+// The hook merge alone takes no lock and starts no installer, so its tests run on every platform with the right Python.
+// Asked with the PATH of the fixtures, which can hold another python3 than the caller's.
+const pythonRuns = (code) => spawnSync(python, ["-I", "-c", code], { env: { PATH: "/usr/bin:/bin" } }).status === 0;
+const needsPython = pythonRuns("pass") ? false : "needs python3";
+const needsTomllib = pythonRuns("import tomllib") ? false : "needs Python 3.11 or later (tomllib)";
+
 test("config rebuild carries live hook-state blocks rather than staged state", { skip: needsPrivateSource }, () => {
   const s = sim({ mounted: false });
   const script = `import runpy,sys,tomllib\nm=runpy.run_path(sys.argv[1]); names=m['APP_MANAGED']; assert 'hooks.state' in names\nstaged='[hooks.state."slot"]\\nenabled = true\\n'\nlive='[hooks.state."slot"]\\nenabled = false\\nfuture_option = "keep"\\n'\nsb=m['blocks'](staged); lb=m['blocks'](live)\nout=''.join(t for k,t in sb if k and not m['family'](k,names)) + ''.join(t for k,t in lb if m['family'](k,('hooks.state',)))\nassert tomllib.loads(out)['hooks']['state']['slot'] == {'enabled':False,'future_option':'keep'}\n`;
@@ -226,7 +232,7 @@ test("private sidecar installer refuses a group- or world-writable source", () =
   finally { fs.chmodSync(source, 0o600); }
 });
 
-test("hook merge preserves unrelated handlers, mode and recovery bytes; preview is read-only", () => {
+nodeTest("hook merge preserves unrelated handlers, mode and recovery bytes; preview is read-only", { skip: needsPython }, () => {
   const s = sim({ mounted: false }), target = path.join(s.home, ".claude", "settings.json");
   const before = JSON.stringify({ model: "fixture", hooks: { Stop: [{ hooks: [
     { type: "command", command: "unrelated-notifier" },
@@ -251,7 +257,7 @@ test("hook merge preserves unrelated handlers, mode and recovery bytes; preview 
   assert.equal(fs.readFileSync(target, "utf8"), after, "merge remains byte-idempotent");
 });
 
-test("hook merge accepts [features] hooks = true with trust-hash-only state, and refuses a move under any spelling of a preference", () => {
+nodeTest("hook merge accepts [features] hooks = true with trust-hash-only state, and refuses a move under any spelling of a preference", { skip: needsTomllib }, () => {
   const s = sim({ mounted: false }), target = path.join(s.home, ".codex", "hooks.json"), config = path.join(s.home, ".codex", "config.toml");
   const merge = () => spawnSync(python, ["-I", "-B", path.join(plugin, "fragments", "merge-hooks.py"), path.join(plugin, "fragments", "codex-hooks.json"), target], { env: s.env, encoding: "utf8" });
   // The merge removes the first group, so the other hook moves from stop:1:0 to stop:0:0.
@@ -585,7 +591,7 @@ test("rollback restores file mode even when old and new activation bytes are ide
 });
 
 // Removed-event merging uses the existing quoted-command grammar and preserves unrelated order.
-test("hook merge drops managed Stop and SessionEnd entries while preserving mixed groups", () => {
+nodeTest("hook merge drops managed Stop and SessionEnd entries while preserving mixed groups", { skip: needsPython }, () => {
   for (const harness of ["claude", "codex"]) {
     const s = sim({ mounted: false }), target = path.join(s.home, ".config", "settings.json");
     const managed = (event) => ({ type: "command", command: `"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" ${event} ${harness}` });
@@ -605,7 +611,7 @@ test("hook merge drops managed Stop and SessionEnd entries while preserving mixe
   }
 });
 
-test("hook merge refuses customised stale handlers and preserves all bytes on failure", () => {
+nodeTest("hook merge refuses customised stale handlers and preserves all bytes on failure", { skip: needsPython }, () => {
   for (const command of [
     '"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" stop claude --custom',
     '"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" session-end claude',
