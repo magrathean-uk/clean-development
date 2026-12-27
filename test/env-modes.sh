@@ -368,6 +368,8 @@ for sh in zsh bash; do
   ok X.$sh.missing "$(smode)" internal
   print -l my-drive-0001 'a note' > "$MARK"; ok X.$sh.match "$(smode)" external
   print -n my-drive-0001 > "$MARK"; ok X.$sh.nonewline "$(smode)" external
+  { print my-drive-0001; printf '%070000d' 0; } > "$MARK"; ok X.$sh.large "$(smode)" external
+  { print -n my-drive-0001; printf '%070000d' 0; } > "$MARK"; ok X.$sh.longline "$(smode)" internal
   print my-drive-00012 > "$MARK"; ok X.$sh.differs "$(smode)" internal
   print my-drive-0001 > "$sim/marker"; ln -sf "$sim/marker" "$MARK"; ok X.$sh.linked "$(smode)" internal
   rm "$MARK"

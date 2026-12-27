@@ -7,6 +7,7 @@ import { DAY, afterFirstMove, claim, doneJob, folder, future, git, paths, reposi
 import { SHARED_FOLDERS, authorisedForMove } from "../runtime/lib/authority.mjs";
 import { cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
 import { applyCleanup } from "../runtime/lib/apply.mjs";
+import { realPath } from "../runtime/lib/fsutil.mjs";
 import { context } from "../runtime/lib/storage.mjs";
 
 const has = (result, line) => assert.ok(result.skipped.includes(line), `${line}\nnot in:\n${result.skipped.join("\n")}`);
@@ -490,4 +491,36 @@ test("enabled:false keeps claims protecting folders but never lists them under -
   const project = claim(s, "optout", { schemaVersion: 2, enabled: false, buildDirs: [owned] });
   const result = cleanup(s.env, { project, now });
   assert.deepEqual(paths(result), []);
+});
+
+test("a link whose target is missing counts as that target wherever it stands in a list of paths", () => {
+  // Links that lead to each other and end at a folder that is not there.
+  const chain = (dir, length) => {
+    const names = Array.from({ length }, (_, i) => path.join(dir, `link-${i}`));
+    fs.mkdirSync(dir, { recursive: true });
+    names.forEach((name, i) => fs.symlinkSync(names[i + 1] ?? path.join(dir, "gone"), name));
+    return names[0];
+  };
+  const preview = (change) => {
+    const s = setup(), now = future(), job = doneJob(s, "project");
+    change(s);
+    const result = cleanup(s.env, { now });
+    assert.deepEqual(result.items.map((item) => item.path), [job]);
+    return result.skipped;
+  };
+  const plain = preview(() => {});
+  for (const length of [1, 5]) {
+    const internal = (s) => { fs.rmdirSync(s.int); fs.symlinkSync(chain(path.join(s.root, "links"), length), s.int); };
+    assert.deepEqual(preview(internal), plain, `${length} links, internal root`);
+    // The variables of a running session, in every order.
+    for (const order of [[0, 1, 2], [1, 2, 0], [2, 0, 1]]) assert.deepEqual(preview((s) => {
+      const values = [chain(path.join(s.root, "links"), length), path.join(s.root, "other"), path.join(s.root, "another")];
+      ["CLEAN_DEV_BUILDS", "CLEAN_DEV_SCRATCH", "CLEAN_DEVELOPMENT_SCRATCH_ROOT"].forEach((name, i) => { s.env[name] = values[order[i]]; });
+    }), plain, `${length} links, order ${order}`);
+  }
+  const s = setup(), link = chain(path.join(s.root, "links"), 5), gone = path.join(s.root, "links/gone");
+  assert.deepEqual([link, s.root, link].map(realPath), [gone, s.root, gone]);
+  // A real loop and too long a chain are still refused.
+  fs.symlinkSync("loop", path.join(s.root, "loop"));
+  for (const item of [path.join(s.root, "loop"), chain(path.join(s.root, "long"), 60)]) assert.throws(() => realPath(item), { code: "ELOOP" });
 });
