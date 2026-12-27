@@ -31,7 +31,7 @@ Clean Development gives macOS workstations storage routing, a read-only report a
   | `hook.mjs` | The SessionStart line |
   | `launch.mjs` | Text of the installed command and of the hook shim |
   | `release.mjs` | Digest of a release folder |
-  | `fsutil.mjs`, `format.mjs` | Shared file helpers with the one tree walk; sizes, and names that are safe to print |
+  | `fsutil.mjs`, `format.mjs` | Shared file helpers with the one tree walk; sizes, names that are safe to print, and shell quoting |
 
 - `runtime/bin/cd-hook` prints one SessionStart line and exits 0. A second process gathers the context, so that a drive that does not answer cannot hold up a session. The stop and session-end events exit 0 silently. It writes nothing.
 - `installer.mjs` publishes versioned copies under `~/dev/machine/runtime/clean-development/<version>/` and journals activation and rollback. `install-lock.mjs` is its transaction lock; both ship in every release so that a rollback needs no checkout. `install.sh` finds a supported Node.js and starts the installer.
