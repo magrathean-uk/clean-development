@@ -20,7 +20,10 @@ export function setup(mounted = true) {
 }
 export function folder(p) { mk(path.join(p, "nested", "file"), "12345"); return p; }
 export function claim(s, name, config) {
-  const project = path.join(s.home, "dev", "source", name);
+  return declare(path.join(s.home, "dev", "source", name), config);
+}
+// A declaration holds only relative paths, so give it a link for each absolute target.
+export function declare(project, config) {
   if (typeof config !== "string") {
     fs.mkdirSync(project, { recursive: true });
     let index = 0;
@@ -69,7 +72,7 @@ export function git(s, dir, ...args) {
 }
 
 // A repository with one commit on main.
-export function repository(s, dir) {
+export function repository(s, dir = path.join(s.home, "dev", "source", "repo")) {
   fs.mkdirSync(dir, { recursive: true });
   git(s, dir, "init", "-q", "-b", "main");
   mk(path.join(dir, "tracked"), "original");
