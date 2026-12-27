@@ -277,7 +277,8 @@ test("a repository around the fixtures changes no result and is not changed, but
   const name = `outer-${randomUUID()}`, outer = path.join(process.env.CLEAN_DEV_TEST_DIR, name), parent = path.join(name, "fixtures");
   const file = mk(path.join(outer, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { outer: { host: "windows", cmd: "outer" } } }));
   // A real one: Git answers for it when cleanup asks about a link in a project that is no repository.
-  assert.equal(spawnSync("git", [...NO_MAINTENANCE, "init", "-q", outer], { env: { PATH: process.env.PATH, HOME: outer } }).status, 0);
+  const gitEnv = { ...sim({ mounted: false }).env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  assert.equal(spawnSync("git", [...NO_MAINTENANCE, "init", "-q", outer], { env: gitEnv }).status, 0);
   const outerState = () => [snapshot(path.join(outer, ".git")), snapshot(file), fs.readdirSync(outer).sort()];
   const observe = (options) => {
     const s = sim({ mounted: false, ...options }), dir = project(s, { ...BASE, lanes: LANES }), app = path.join(s.home, "dev/source/app");

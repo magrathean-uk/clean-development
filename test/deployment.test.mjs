@@ -15,7 +15,8 @@ const root = path.dirname(plugin);
 const python = process.env.CLEAN_DEV_TEST_PYTHON || ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].find((p) => fs.existsSync(p) && spawnSync(p, ["-I", "-c", "import tomllib"]).status === 0) || "python3";
 
 // The hook merge alone takes no lock and starts no installer, so its tests run on every platform with the right Python.
-const pythonRuns = (code) => spawnSync(python, ["-I", "-c", code]).status === 0;
+// Asked with the PATH of the fixtures, which can hold another python3 than the caller's.
+const pythonRuns = (code) => spawnSync(python, ["-I", "-c", code], { env: { PATH: "/usr/bin:/bin" } }).status === 0;
 const needsPython = pythonRuns("pass") ? false : "needs python3";
 const needsTomllib = pythonRuns("import tomllib") ? false : "needs Python 3.11 or later (tomllib)";
 
