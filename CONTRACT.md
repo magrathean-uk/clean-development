@@ -213,7 +213,7 @@ usage: install.sh [--dry-run] [--config [--replace-config]] [--harness claude|co
 | Flag | Effect |
 | --- | --- |
 | `--dry-run` | Checks everything and prints the plan. It writes nothing and also works while an earlier transaction is unfinished. |
-| `--config` | Also installs `env.zsh`, and `storage.conf` when there is none. |
+| `--config` | Also installs `env.zsh`, and `storage.conf` when there is none. One that appears while the installer runs stays and applies, and a note says so. |
 | `--replace-config` | With `--config`: replaces an existing `storage.conf`. |
 | `--harness` | Installs the hook only for the named harness and creates its settings folder when it is missing. It may be given twice. Without it, a harness gets the hook when its settings folder exists. |
 | `--record-dir` | Folder for the rollback record, relative to the working directory if it is not absolute. |
@@ -233,11 +233,11 @@ A file that was changed after the install is treated like this by a rollback or 
 
 | File | Treatment |
 | --- | --- |
-| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was customised, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number with more than 15 digits, or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
+| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was changed in any way or is there twice, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number with more than 15 digits, or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
 | `storage.conf` | Stays as it is and is listed in `preserved`. |
 | Every other file | A conflict: it stays as it is. So does a file whose folder has become unsafe or whose backup is missing or damaged. |
 
-The other files are restored. While there are conflicts, the status is `recovery-required` and the exit code 1. The hook shim stays while a settings file in conflict, or the one in `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, still calls it. After a rollback a note names the keys of `storage.conf` that the older release refuses.
+The other files are restored. While there are conflicts, the status is `recovery-required` and the exit code 1. The hook shim stays, and a note names the reason, while a settings file of Claude Code or Codex still calls it or cannot be read. That covers the default files and those in `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, whether or not the install changed them. After a rollback a note names the keys of `storage.conf` that the older release refuses.
 
 ## Exit codes
 

@@ -85,7 +85,7 @@ Then install the runtime and the environment files:
 The result is JSON on stdout. `status` is `committed`, and `notes` holds what you should know; each note is also printed on stderr.
 
 - Each release gets a folder of its own, `~/dev/machine/runtime/clean-development/<version>`, which is never changed afterwards. The older ones stay for a rollback.
-- `--config` installs `env.zsh`, and `storage.conf` if you have none. It replaces the installed `env.zsh`; an edited one is kept as a copy that a note names. Put settings of your own into `~/dev/machine/env.private.zsh`. `--replace-config` also replaces `storage.conf`.
+- `--config` installs `env.zsh`, and `storage.conf` if you have none; one that you create while the installer runs is kept. It replaces the installed `env.zsh`; an edited one is kept as a copy that a note names. Put settings of your own into `~/dev/machine/env.private.zsh`. `--replace-config` also replaces `storage.conf`.
 - Without `--config` an older `env.zsh` stays, and a note says so.
 - Before anything is switched, the installer writes a rollback record to `~/dev/machine/runtime/clean-development/rollback/`, or to the folder after `--record-dir`.
 - `CLEAN_DEV_NODE` chooses the Node.js by its absolute path. Otherwise the installer looks in the usual places and on `PATH`. The installed command records the Node.js of the install and uses that one first. It reads `CLEAN_DEV_NODE` only when the recorded one no longer works, so run the installer again to change it.
@@ -176,11 +176,11 @@ Release 0.7.0 stopped using the session records in `~/dev/machine/state/clean-de
 
 Release folders, receipts and caches stay. What happens to a file that you edited after the install:
 
-- In a hook settings file only the entry of this tool is removed. When that could change another value, or the position of a Codex hook while `config.toml` exists, the file is a conflict instead. Codex stores approvals by position.
+- In a hook settings file only the entry of this tool is removed. When you have changed that entry, its timeout for example, when it is there twice, or when the removal could change another value, or the position of a Codex hook while `config.toml` exists, the file is a conflict instead. Codex stores approvals by position.
 - An edited `storage.conf` stays. The previous release may not know all its keys; a note then names them. Correct or remove those lines, because until then that release uses the internal disk only and cleans up nothing.
 - Any other edited file is a conflict: it stays as it is, the status is `recovery-required` and the exit code 1. Look at the files that the message names. Then run the command it gives with `--accept-current` to keep them, or without it to try again.
 
-If a settings file in conflict still calls the hook, the small hook script stays too. Remove the entry by hand if you are deactivating the tool.
+If a settings file still calls the hook, the small hook script stays too, and a note names the file. Remove the entry by hand if you are deactivating the tool.
 
 The rollback is refused when the folder of the previous release is missing. Put it back, or run the installer of that release.
 
