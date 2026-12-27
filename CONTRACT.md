@@ -146,7 +146,7 @@ The new folder holds `MANIFEST.txt`. Lines that begin with `# ` explain it; the 
 
 Each line is synced to the drive. A `move` line without its `moved` line means that the run was stopped or could not tell the outcome: look in both places. The path of the manifest is printed on stderr before the first move, also when the run is stopped later.
 
-Linked worktrees move with `git worktree move`, so Git still knows them. In the place of a declared folder apply leaves an empty folder with the same permissions, so that the project's link keeps working. When that fails, the folder has still moved and `failed` names the path. To restore an item:
+Linked worktrees move with `git worktree move`, so Git still knows them. In the place of a declared folder apply leaves an empty folder with the same permissions, so that the project's link keeps working. When the empty folder cannot be created, the folder has still moved and `failed` names the path. Something that a build has put there in the meantime stays, without a row in `failed`. To restore an item:
 
 | Kind | Command |
 | --- | --- |
