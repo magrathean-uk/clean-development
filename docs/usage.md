@@ -295,7 +295,7 @@ Give it the same `--project` as the preview, and `--skip N,...` for the rows to 
 
 A scan has 300 seconds and each folder 60. When a scan runs out of time it prints what it measured, and nothing from it can be approved. Select one project, or raise `CLEAN_DEV_CLEANUP_BUDGET_S`. For one slow folder raise `CLEAN_DEV_CLEANUP_ITEM_BUDGET_S`, for one with more than 500,000 entries `CLEAN_DEV_CLEANUP_MAX_ENTRIES`.
 
-Only one cleanup or full report runs at a time on a Mac. Another one exits 75 and names the process that is running. Exit 2 with `cannot take the scan lock` does not pass by waiting: look at the tool or path that it names.
+Only one cleanup or full report runs at a time on a Mac. Another one exits 75 and names the process that is running. Exit 2 with `cannot take the scan lock` does not pass by waiting: look at the tool or path that it names. If you cancel a run while the drive does not answer, the command ends within a few seconds, but its working process stays until the drive answers. A script that captures the output with `$(...)` or a pipe waits for that process; one that writes the output to a file does not.
 
 ### Restore from the Trash
 

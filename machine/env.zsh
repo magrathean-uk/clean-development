@@ -66,40 +66,32 @@ export CLEAN_DEV_VERSION=2026.12.3
 # ---- storage.conf (defaults first; the file may override every key) -------------------------------------------
 # The accepted key set matches the runtime's reader, so one file stays valid for both. Only the path keys route here;
 # the other keys are validated and ignored (keys the sample no longer carries stay accepted for existing files).
-# The keys are ordinary names that the host may use itself, so its values are kept here and put back at the end.
-# __cd_host save: keep the host's values and empty the names. mark: note the policy values before env.private.zsh runs.
-#   restore: a name env.private.zsh changed or unset stays as it left it, a host value returns (assigning, never
-#   unsetting, keeps its export attribute) and every other name is unset. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported.
-#   "read" empties a name because a refused assignment to a readonly one ends a POSIX-mode Bash. Known limit: a zsh
-#   array with one of these names returns as one string.
-__cd_host() {
-  for __cd_k in EXTERNAL_VOLUME EXTERNAL_VOLUME_ID EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT \
-    SD_VOLUME DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
-    SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
-    DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS; do
-    case "$1" in
-      save) eval "__cd_had_$__cd_k=\${$__cd_k+1}; __cd_own_$__cd_k=\${$__cd_k-}; read -r $__cd_k </dev/null" || : ;;
-      mark) eval "__cd_pol_$__cd_k=\${$__cd_k-}" ;;
-      restore)
-        eval "__cd_cur=\${$__cd_k-}; __cd_v=\$__cd_pol_$__cd_k; __cd_rest=\$__cd_had_$__cd_k; __cd_name=\${$__cd_k+1}"
-        if [ -z "$__cd_name" ] || [ "$__cd_cur" != "$__cd_v" ]; then :
-        elif [ -n "$__cd_rest" ]; then eval "[ \"\$__cd_cur\" = \"\$__cd_own_$__cd_k\" ] || $__cd_k=\$__cd_own_$__cd_k"
-        else unset "$__cd_k"; fi
-        unset "__cd_had_$__cd_k" "__cd_own_$__cd_k" "__cd_pol_$__cd_k" ;;
-    esac
+# The keys are ordinary names that the host may use itself, even as readonly ones. The value of KEY is therefore kept in
+# __cd_c_KEY, and only env.private.zsh gets to see the ordinary names; see __cd_host below.
+unset __cd_c_DEV_EXTERNAL
+__cd_c_EXTERNAL_VOLUME=External
+__cd_c_EXTERNAL_VOLUME_ID=
+__cd_c_EXTERNAL_ROOT=/Volumes/External/dev
+__cd_c_EXTERNAL_CACHE=/Volumes/External/dev/cache
+__cd_c_INTERNAL_ROOT="$DEVMACHINE/cache"
+__cd_c_LAB_ROOT=/Volumes/External/dev/lab
+__cd_c_MODELS_ROOT=/Volumes/External/models
+__cd_conf_ok=1
+# __cd_writable NAME: NAME takes any text; its value is then lost. Otherwise NAME keeps its value. A refused assignment to a
+#   readonly name ends this file, a POSIX-mode Bash and a shell with errexit. "printf -v" inside eval only fails there; Bash
+#   3.2 does not even say so, so the value decides. Two words, because a readonly name can hold one of them. An integer name
+#   takes them for variables, so they have to exist.
+__cd_yes=''; __cd_no=''
+__cd_writable() {
+  eval "__cd_was=\${$1-}"
+  for __cd_try in __cd_yes __cd_no; do
+    eval "printf -v $1 %s $__cd_try" 2>/dev/null || :
+    if eval "[ \"\${$1-}\" != $__cd_try ]"; then
+      eval "printf -v $1 %s \"\$__cd_was\"" 2>/dev/null || :
+      return 1
+    fi
   done
 }
-__cd_host save
-unset STORAGE_CONF_VERSION DEV_EXTERNAL
-EXTERNAL_VOLUME=External
-EXTERNAL_VOLUME_ID=
-EXTERNAL_ROOT=/Volumes/External/dev
-EXTERNAL_CACHE=/Volumes/External/dev/cache
-INTERNAL_ROOT="$DEVMACHINE/cache"
-LAB_ROOT=/Volumes/External/dev/lab
-MODELS_ROOT=/Volumes/External/models
-SD_VOLUME=
-__cd_conf_ok=1
 # Writes are for the user's own shells: an inspection promises none, and what root creates here the user cannot change.
 __cd_write=1
 if [ "${DEV_ENV_INSPECT_ONLY:-}" = 1 ] || [ "${EUID:-}" = 0 ]; then __cd_write=0; fi
@@ -160,7 +152,7 @@ if [ -f "$DEVMACHINE/storage.conf" ] && [ -r "$DEVMACHINE/storage.conf" ]; then
           *) __cd_result="$__cd_result\$"; continue ;;
         esac
         case "$__cd_name" in ''|[0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*) __cd_conf_ok=0; __cd_rest=''; break ;; esac
-        case "$__cd_defined" in *"|$__cd_name|"*) eval "__cd_repl=\${$__cd_name-}" ;; *) __cd_conf_ok=0; __cd_repl='' ;; esac
+        case "$__cd_defined" in *"|$__cd_name|"*) if [ "$__cd_name" = HOME ]; then __cd_repl="$HOME"; else eval "__cd_repl=\${__cd_c_$__cd_name-}"; fi ;; *) __cd_conf_ok=0; __cd_repl='' ;; esac
         __cd_result="$__cd_result$__cd_repl"
       done
       __cd_v="$__cd_result$__cd_rest"
@@ -183,7 +175,7 @@ if [ -f "$DEVMACHINE/storage.conf" ] && [ -r "$DEVMACHINE/storage.conf" ]; then
         continue ;;
       DEV_RULE) continue ;;
     esac
-    eval "$__cd_k=\$__cd_v"
+    eval "__cd_c_$__cd_k=\$__cd_v"
     __cd_defined="$__cd_defined$__cd_k|"
   done < "$DEVMACHINE/storage.conf"
 elif [ -e "$DEVMACHINE/storage.conf" ]; then
@@ -191,14 +183,14 @@ elif [ -e "$DEVMACHINE/storage.conf" ]; then
   __cd_conf_ok=0
 fi
 # The runtime computes dependent defaults in the same order when keys are omitted.
-case "$__cd_defined" in *'|EXTERNAL_ROOT|'*) ;; *) EXTERNAL_ROOT="/Volumes/$EXTERNAL_VOLUME/dev" ;; esac
-case "$__cd_defined" in *'|EXTERNAL_CACHE|'*) ;; *) EXTERNAL_CACHE="$EXTERNAL_ROOT/cache" ;; esac
-case "$__cd_defined" in *'|LAB_ROOT|'*) ;; *) LAB_ROOT="/Volumes/$EXTERNAL_VOLUME/dev/lab" ;; esac
-case "$__cd_defined" in *'|MODELS_ROOT|'*) ;; *) MODELS_ROOT="/Volumes/$EXTERNAL_VOLUME/models" ;; esac
-case "$EXTERNAL_VOLUME" in ''|*/*|.|..) __cd_conf_ok=0 ;; esac
+case "$__cd_defined" in *'|EXTERNAL_ROOT|'*) ;; *) __cd_c_EXTERNAL_ROOT="/Volumes/$__cd_c_EXTERNAL_VOLUME/dev" ;; esac
+case "$__cd_defined" in *'|EXTERNAL_CACHE|'*) ;; *) __cd_c_EXTERNAL_CACHE="$__cd_c_EXTERNAL_ROOT/cache" ;; esac
+case "$__cd_defined" in *'|LAB_ROOT|'*) ;; *) __cd_c_LAB_ROOT="/Volumes/$__cd_c_EXTERNAL_VOLUME/dev/lab" ;; esac
+case "$__cd_defined" in *'|MODELS_ROOT|'*) ;; *) __cd_c_MODELS_ROOT="/Volumes/$__cd_c_EXTERNAL_VOLUME/models" ;; esac
+case "$__cd_c_EXTERNAL_VOLUME" in ''|*/*|.|..) __cd_conf_ok=0 ;; esac
 case "$__cd_defined" in *'|EXTERNAL_VOLUME_ID|'*)
-  case "$EXTERNAL_VOLUME_ID" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-]*) __cd_conf_ok=0 ;; esac
-  if [ "${#EXTERNAL_VOLUME_ID}" -lt 8 ] || [ "${#EXTERNAL_VOLUME_ID}" -gt 64 ]; then __cd_conf_ok=0; fi ;;
+  case "$__cd_c_EXTERNAL_VOLUME_ID" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-]*) __cd_conf_ok=0 ;; esac
+  if [ "${#__cd_c_EXTERNAL_VOLUME_ID}" -lt 8 ] || [ "${#__cd_c_EXTERNAL_VOLUME_ID}" -gt 64 ]; then __cd_conf_ok=0; fi ;;
 esac
 # __cd_norm NAME: absolute path without . or .. components; collapse // and drop trailing slashes.
 __cd_norm() {
@@ -213,37 +205,37 @@ __cd_norm() {
   done
   eval "$1=\$__cd_p"
 }
-for __cd_k in EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT; do __cd_norm "$__cd_k"; done
-case "$EXTERNAL_ROOT" in */Volumes/"$EXTERNAL_VOLUME"|*/Volumes/"$EXTERNAL_VOLUME"/*) ;; *) __cd_conf_ok=0 ;; esac
-__cd_mp="${EXTERNAL_ROOT%%/Volumes/"$EXTERNAL_VOLUME"*}/Volumes/$EXTERNAL_VOLUME"
+for __cd_k in EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT; do __cd_norm "__cd_c_$__cd_k"; done
+case "$__cd_c_EXTERNAL_ROOT" in */Volumes/"$__cd_c_EXTERNAL_VOLUME"|*/Volumes/"$__cd_c_EXTERNAL_VOLUME"/*) ;; *) __cd_conf_ok=0 ;; esac
+__cd_mp="${__cd_c_EXTERNAL_ROOT%%/Volumes/"$__cd_c_EXTERNAL_VOLUME"*}/Volumes/$__cd_c_EXTERNAL_VOLUME"
 # DEV_EXTERNAL: the external dev root, at or below the mount point (default: the volume's dev folder).
 case "$__cd_defined" in
   *'|DEV_EXTERNAL|'*)
-    __cd_norm DEV_EXTERNAL
-    case "$DEV_EXTERNAL" in "$__cd_mp"|"$__cd_mp"/*) ;; *) __cd_conf_ok=0 ;; esac ;;
-  *) DEV_EXTERNAL="$__cd_mp/dev" ;;
+    __cd_norm __cd_c_DEV_EXTERNAL
+    case "$__cd_c_DEV_EXTERNAL" in "$__cd_mp"|"$__cd_mp"/*) ;; *) __cd_conf_ok=0 ;; esac ;;
+  *) __cd_c_DEV_EXTERNAL="$__cd_mp/dev" ;;
 esac
-case "$EXTERNAL_CACHE" in "$EXTERNAL_ROOT"/*) ;; *) __cd_conf_ok=0 ;; esac
+case "$__cd_c_EXTERNAL_CACHE" in "$__cd_c_EXTERNAL_ROOT"/*) ;; *) __cd_conf_ok=0 ;; esac
 for __cd_k in DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB; do
   # Absent numeric keys use the runtime defaults; supplied values are non-negative plain decimals.
   case "$__cd_defined" in *"|$__cd_k|"*)
-    eval "__cd_v=\${$__cd_k-}"
+    eval "__cd_v=\${__cd_c_$__cd_k-}"
     case "$__cd_v" in ''|.|*[!0-9.]*|*.*.*) __cd_conf_ok=0 ;; esac ;;
   esac
 done
-for __cd_cache in "$INTERNAL_ROOT" "$EXTERNAL_CACHE"; do
+for __cd_cache in "$__cd_c_INTERNAL_ROOT" "$__cd_c_EXTERNAL_CACHE"; do
   case "$__cd_cache" in /) __cd_conf_ok=0 ;; esac
-  for __cd_p in "$HOME" "$DEV" "$DEVMACHINE" "$DEV/source" "$LAB_ROOT" "$MODELS_ROOT"; do
+  for __cd_p in "$HOME" "$DEV" "$DEVMACHINE" "$DEV/source" "$__cd_c_LAB_ROOT" "$__cd_c_MODELS_ROOT"; do
     case "$__cd_p/" in "$__cd_cache/"*) __cd_conf_ok=0 ;; esac
   done
-  case "$__cd_cache/" in /|"$DEV/source/"*|"$DEVMACHINE/state/"*|"$DEVMACHINE/toolchains/"*|"$LAB_ROOT/"*|"$MODELS_ROOT/"*) __cd_conf_ok=0 ;; esac
+  case "$__cd_cache/" in /|"$DEV/source/"*|"$DEVMACHINE/state/"*|"$DEVMACHINE/toolchains/"*|"$__cd_c_LAB_ROOT/"*|"$__cd_c_MODELS_ROOT/"*) __cd_conf_ok=0 ;; esac
 done
-case "$INTERNAL_ROOT/" in "$EXTERNAL_CACHE/"*) __cd_conf_ok=0 ;; esac
-case "$EXTERNAL_CACHE/" in "$INTERNAL_ROOT/"*) __cd_conf_ok=0 ;; esac
+case "$__cd_c_INTERNAL_ROOT/" in "$__cd_c_EXTERNAL_CACHE/"*) __cd_conf_ok=0 ;; esac
+case "$__cd_c_EXTERNAL_CACHE/" in "$__cd_c_INTERNAL_ROOT/"*) __cd_conf_ok=0 ;; esac
 if [ "$__cd_conf_ok" != 1 ]; then
   case $- in *i*) printf 'env.zsh: storage.conf is invalid; external storage disabled. For the cause, run: clean-development report --check\n' >&2 ;; esac
-  INTERNAL_ROOT="$DEVMACHINE/cache"
-  case "$DEV_EXTERNAL" in /*) ;; *) DEV_EXTERNAL="/Volumes/$EXTERNAL_VOLUME/dev" ;; esac
+  __cd_c_INTERNAL_ROOT="$DEVMACHINE/cache"
+  case "$__cd_c_DEV_EXTERNAL" in /*) ;; *) __cd_c_DEV_EXTERNAL="/Volumes/$__cd_c_EXTERNAL_VOLUME/dev" ;; esac
 fi
 
 # ---- agent key ----------------------------------------------------------------------------------------------------
@@ -292,11 +284,11 @@ __cd_wdir() { __cd_plain "$1" "$2" && [ -w "$2" ] && [ -x "$2" ]; }
 # __cd_id_ok FILE: without EXTERNAL_VOLUME_ID the volume's name is the only check; with it, the first line of the regular
 #   FILE must be that value, so that another volume of the same name cannot supply the caches.
 __cd_id_ok() {
-  [ -n "$EXTERNAL_VOLUME_ID" ] || return 0
+  [ -n "$__cd_c_EXTERNAL_VOLUME_ID" ] || return 0
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   __cd_line=''
   { IFS= read -r __cd_line < "$1" || :; } 2>/dev/null
-  [ "$__cd_line" = "$EXTERNAL_VOLUME_ID" ]
+  [ "$__cd_line" = "$__cd_c_EXTERNAL_VOLUME_ID" ]
 }
 # __cd_probe FILE: FILE opens for writing. test -w answers from the permission bits and misses a volume that macOS keeps
 #   this app from writing to. Appending nothing changes no byte; only a missing file is created (">|" for noclobber). The
@@ -312,10 +304,10 @@ __cd_probe() {
 __cd_ext_ok() {
   [ "${DEV_STORAGE_VOLUME_TEST:-}" = absent ] && return 1
   [ "$__cd_conf_ok" = 1 ] || return 1
-  __cd_wdir "$__cd_mp" "$EXTERNAL_CACHE" || return 1
+  __cd_wdir "$__cd_mp" "$__cd_c_EXTERNAL_CACHE" || return 1
   # A parent shell that this file routed to the same external root has passed the checks that cost a write or that bash
   # cannot make for itself.
-  case "${CLEAN_DEV_STAMP:-}" in "external|$EXTERNAL_CACHE|"*) __cd_seen=1 ;; *) __cd_seen=0 ;; esac
+  case "${CLEAN_DEV_STAMP:-}" in "external|$__cd_c_EXTERNAL_CACHE|"*) __cd_seen=1 ;; *) __cd_seen=0 ;; esac
   # Mount identity (a stale mount point must not pass). zsh, which runs every agent shell, compares devices with the zstat
   # builtin as the runtime does: the mount point must sit on a different device from its parent and the cache on the mount
   # point's. Bash 3.2 has no fork-free stat: it wants the .fseventsd folder macOS keeps at the root of a mounted writable
@@ -325,17 +317,17 @@ __cd_ext_ok() {
     if [ -n "${ZSH_VERSION:-}" ] && zmodload -F zsh/stat b:zstat 2>/dev/null; then
       __cd_dm=""; __cd_dp=""; __cd_dc=""
       zstat -A __cd_dm +device -- "$__cd_mp" 2>/dev/null; zstat -A __cd_dp +device -- "${__cd_mp%/*}" 2>/dev/null
-      zstat -A __cd_dc +device -- "$EXTERNAL_CACHE" 2>/dev/null
+      zstat -A __cd_dc +device -- "$__cd_c_EXTERNAL_CACHE" 2>/dev/null
       if [ -z "$__cd_dm" ] || [ "$__cd_dm" = "$__cd_dp" ] || [ "$__cd_dc" != "$__cd_dm" ]; then return 1; fi
     elif [ "$__cd_seen" != 1 ]; then
       [ -d "$__cd_mp/.fseventsd" ] && [ ! -L "$__cd_mp/.fseventsd" ] || return 1
     fi ;;
   esac
-  __cd_id_ok "$EXTERNAL_CACHE/.clean-development-volume" || return 1
-  if [ "$__cd_write" = 1 ] && [ "$__cd_seen" != 1 ]; then __cd_probe "$EXTERNAL_CACHE/.clean-development-probe" || return 1; fi
+  __cd_id_ok "$__cd_c_EXTERNAL_CACHE/.clean-development-volume" || return 1
+  if [ "$__cd_write" = 1 ] && [ "$__cd_seen" != 1 ]; then __cd_probe "$__cd_c_EXTERNAL_CACHE/.clean-development-probe" || return 1; fi
   return 0
 }
-if __cd_ext_ok; then __cd_mode=external; __cd_root="$EXTERNAL_CACHE"; else __cd_mode=internal; __cd_root="$INTERNAL_ROOT"; fi
+if __cd_ext_ok; then __cd_mode=external; __cd_root="$__cd_c_EXTERNAL_CACHE"; else __cd_mode=internal; __cd_root="$__cd_c_INTERNAL_ROOT"; fi
 
 __cd_stamp="$__cd_mode|$__cd_root|$__cd_key"
 __cd_keep=0
@@ -397,29 +389,31 @@ __cd_pickwork() {
 __cd_work=""
 if [ "$__cd_mode" = external ]; then
   case "$__cd_defined" in
-    *'|DEV_EXTERNAL|'*) __cd_pickwork "$__cd_mp" "$DEV_EXTERNAL" work || : ;;
+    *'|DEV_EXTERNAL|'*) __cd_pickwork "$__cd_mp" "$__cd_c_DEV_EXTERNAL" work || : ;;
     *)
-      case "${LAB_ROOT%/*}" in "$__cd_mp"/*) __cd_wdir "$__cd_mp" "${LAB_ROOT%/*}" && __cd_work="${LAB_ROOT%/*}" ;; esac
-      if [ -z "$__cd_work" ] && __cd_wdir "$__cd_mp" "$EXTERNAL_ROOT"; then __cd_work="$EXTERNAL_ROOT"; fi ;;
+      case "${__cd_c_LAB_ROOT%/*}" in "$__cd_mp"/*) __cd_wdir "$__cd_mp" "${__cd_c_LAB_ROOT%/*}" && __cd_work="${__cd_c_LAB_ROOT%/*}" ;; esac
+      if [ -z "$__cd_work" ] && __cd_wdir "$__cd_mp" "$__cd_c_EXTERNAL_ROOT"; then __cd_work="$__cd_c_EXTERNAL_ROOT"; fi ;;
   esac
 fi
 if [ -z "$__cd_work" ]; then __cd_pickwork "$HOME" "$DEV" work || :; fi
 if [ -n "$__cd_work" ]; then CLEAN_DEV_WORK="$__cd_work"; export CLEAN_DEV_WORK; else unset CLEAN_DEV_WORK; fi
-export CLEAN_DEV_MODE CLEAN_DEV_STAMP DEV_EXTERNAL
+export CLEAN_DEV_MODE CLEAN_DEV_STAMP
+if __cd_writable DEV_EXTERNAL; then DEV_EXTERNAL="$__cd_c_DEV_EXTERNAL"; export DEV_EXTERNAL; fi
 # Layout folder variables (always the configured paths, whether or not the folder exists or the drive is mounted).
 # CLEAN_DEV_LAYOUT_VARS names the ones exported last time: they are dropped first, so a removed declaration disappears.
 __cd_old="${CLEAN_DEV_LAYOUT_VARS:-}"
 while [ -n "$__cd_old" ]; do
   __cd_lv="${__cd_old%% *}"
   if [ "$__cd_lv" = "$__cd_old" ]; then __cd_old=''; else __cd_old="${__cd_old#* }"; fi
-  if __cd_layvar "$__cd_lv"; then unset "$__cd_lv"; fi
+  if __cd_layvar "$__cd_lv" && __cd_writable "$__cd_lv"; then unset "$__cd_lv"; fi
 done
 CLEAN_DEV_LAYOUT_VARS=''
 while [ -n "$__cd_lay" ]; do
   __cd_item="${__cd_lay%%;*}"; __cd_lay="${__cd_lay#*;}"
   __cd_lw="${__cd_item%%:*}"; __cd_item="${__cd_item#*:}"
   __cd_lv="${__cd_item%%:*}"; __cd_ln="${__cd_item#*:}"
-  if [ "$__cd_lw" = m ]; then __cd_lb="$DEV"; else __cd_lb="$DEV_EXTERNAL"; fi
+  if [ "$__cd_lw" = m ]; then __cd_lb="$DEV"; else __cd_lb="$__cd_c_DEV_EXTERNAL"; fi
+  __cd_writable "$__cd_lv" || continue
   eval "$__cd_lv=\$__cd_lb/\$__cd_ln; export $__cd_lv"
   CLEAN_DEV_LAYOUT_VARS="${CLEAN_DEV_LAYOUT_VARS:+$CLEAN_DEV_LAYOUT_VARS }$__cd_lv"
 done
@@ -444,7 +438,7 @@ else
   # an agent scratch path.
   case "${TMPDIR:-}" in
     '') __cd_fix_tmp=1 ;;
-    /Volumes/*|"$DEV/cache"|"$DEV/cache/"*|"$INTERNAL_ROOT/scratch"|"$INTERNAL_ROOT/scratch/"*|"$EXTERNAL_CACHE/scratch"|"$EXTERNAL_CACHE/scratch/"*) __cd_fix_tmp=1 ;;
+    /Volumes/*|"$DEV/cache"|"$DEV/cache/"*|"$__cd_c_INTERNAL_ROOT/scratch"|"$__cd_c_INTERNAL_ROOT/scratch/"*|"$__cd_c_EXTERNAL_CACHE/scratch"|"$__cd_c_EXTERNAL_CACHE/scratch/"*) __cd_fix_tmp=1 ;;
     *) if [ -d "$TMPDIR" ]; then __cd_fix_tmp=0; else __cd_fix_tmp=1; fi ;;
   esac
   if [ "${__cd_fix_tmp:-0}" = 1 ]; then
@@ -461,10 +455,10 @@ __cd_route CLEAN_DEVELOPMENT_BUILD_ROOT "$__cd_root/builds"
 # These four are policy paths, not cache routes: they follow storage.conf on every source, whatever the stamp says.
 # DEVDRIVE, DEV_CACHE_VOLUME and DEVLIBRARY are deprecated: use DEV_EXTERNAL and DEVCACHE. A script that still needs them
 # can set them in env.private.zsh.
-export DEVDRIVE="$DEV_EXTERNAL"
-export DEV_CACHE_VOLUME="/Volumes/$EXTERNAL_VOLUME"
-export DEVLAB="$LAB_ROOT"
-export DEVMODELS="$MODELS_ROOT"
+export DEVDRIVE="$__cd_c_DEV_EXTERNAL"
+export DEV_CACHE_VOLUME="/Volumes/$__cd_c_EXTERNAL_VOLUME"
+export DEVLAB="$__cd_c_LAB_ROOT"
+export DEVMODELS="$__cd_c_MODELS_ROOT"
 __cd_route DEVLIBRARY "$__cd_root/deps/library" nofolder
 __cd_route XCODE_DERIVED_DATA_PATH "$__cd_root/builds/DerivedData"
 __cd_route SWIFTPM_SHARED_CACHE "$__cd_root/deps/swiftpm"
@@ -507,20 +501,51 @@ __cd_path_front "$DEVMACHINE/bin"
 export PATH
 
 # Optional host-specific settings are trusted shell code. Inspection mode must remain read-only and side-effect free.
-__cd_host mark
+# __cd_host lend: keep the host's values of the policy keys and show the policy's under the ordinary names. restore: a name
+#   that env.private.zsh changed or unset stays as it left it, a host value returns (assigning, never unsetting, keeps its
+#   export attribute) and every other name is unset. A readonly or integer name is left alone both times. drop: forget the policy
+#   values. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported. Known limit: a zsh array with one of
+#   these names returns as one string.
+__cd_host() {
+  for __cd_k in EXTERNAL_VOLUME EXTERNAL_VOLUME_ID EXTERNAL_ROOT EXTERNAL_CACHE INTERNAL_ROOT LAB_ROOT MODELS_ROOT \
+    SD_VOLUME DEPS_CAP_GB DEPS_MIN_IDLE_HOURS EXTERNAL_BUILD_DAYS EXTERNAL_PRUNE_EVERY_DAYS INTERNAL_BUILD_IDLE_HOURS \
+    SESSION_STALE_HOURS BIG_DOWNLOAD_GB INTERNAL_MIN_FREE_GB DEV_TOP_ALLOW HOME_DOT_ALLOW HOME_DOTFILE_ALLOW DEV_DOT_ALLOW \
+    DEV_LAYOUT DEV_EXTERNAL_LAYOUT DEV_RULE DEV_IGNORE DEV_EXTERNAL_IGNORE DEV_REPO_DIRS DEV_SIZE_DIRS; do
+    if [ "$1" = drop ]; then unset "__cd_c_$__cd_k"
+    elif [ "$1" = lend ]; then
+      eval "__cd_had_$__cd_k=\${$__cd_k+1}; __cd_own_$__cd_k=\${$__cd_k-}"
+      if __cd_writable "$__cd_k"; then eval "$__cd_k=\${__cd_c_$__cd_k-}"; else eval "__cd_had_$__cd_k=fixed"; fi
+    else
+      eval "__cd_cur=\${$__cd_k-}; __cd_v=\${__cd_c_$__cd_k-}; __cd_rest=\$__cd_had_$__cd_k; __cd_name=\${$__cd_k+1}"
+      if [ "$__cd_rest" = fixed ] || [ -z "$__cd_name" ] || [ "$__cd_cur" != "$__cd_v" ]; then :
+      elif ! __cd_writable "$__cd_k"; then :
+      elif [ -n "$__cd_rest" ]; then eval "$__cd_k=\$__cd_own_$__cd_k"
+      else unset "$__cd_k"; fi
+      unset "__cd_had_$__cd_k" "__cd_own_$__cd_k"
+    fi
+  done
+}
 # "|| :" keeps a last line such as "[ -d DIR ] && export X=DIR" from ending a shell that runs with set -e. Known limit:
 #   Bash 3.2 still ends such a shell when a plain command inside the file fails.
-if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then . "$DEVMACHINE/env.private.zsh" || :; fi
+if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then
+  __cd_host lend
+  __cd_k=STORAGE_CONF_VERSION
+  if __cd_writable "$__cd_k"; then
+    case "$__cd_defined" in *"|$__cd_k|"*) eval "$__cd_k=\$__cd_c_$__cd_k" ;; *) unset "$__cd_k" ;; esac
+  fi
+  . "$DEVMACHINE/env.private.zsh" || :
+  __cd_host restore
+fi
 
-# The policy values end here; the names go back to the host.
-unset STORAGE_CONF_VERSION
-__cd_host restore
-unset -f __cd_host __cd_want __cd_route __cd_mkdirs __cd_id_ok __cd_probe __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad \
+if __cd_writable STORAGE_CONF_VERSION; then unset STORAGE_CONF_VERSION; fi
+__cd_host drop
+unset __cd_c_DEV_EXTERNAL __cd_c_STORAGE_CONF_VERSION
+unset -f __cd_host __cd_writable __cd_want __cd_route __cd_mkdirs __cd_id_ok __cd_probe __cd_ext_ok __cd_path_front __cd_norm __cd_layvar __cd_bad \
   __cd_plain __cd_wdir __cd_pickwork
 unset __cd_conf_ok __cd_p __cd_id __cd_idbad __cd_h __cd_key __cd_pre __cd_tail __cd_mode __cd_root __cd_mp __cd_dm __cd_dp __cd_dc \
   __cd_stamp __cd_keep __cd_cur __cd_fix_tmp __cd_defined __cd_line __cd_k __cd_v __cd_expand __cd_rest __cd_result __cd_name __cd_repl \
   __cd_cache __cd_work __cd_write __cd_ws __cd_seen __cd_new __cd_tmp __cd_lay __cd_ln __cd_lr __cd_lc __cd_lv __cd_lw __cd_lb __cd_item \
-  __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
+  __cd_yes __cd_no __cd_was __cd_try __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
 
 # Marker: this file ran to the end in this process (not fed to launchd).
 export DEV_ENV_LOADED=1

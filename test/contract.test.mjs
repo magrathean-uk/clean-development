@@ -125,6 +125,8 @@ function jsReads(text) {
   }
   return names;
 }
+// env.zsh keeps the value of a policy key KEY in __cd_c_KEY, because the host can use the ordinary name itself.
+const shellPolicyReads = (text) => shellReads(text).map((name) => name.replace(/^__cd_c_/, ""));
 function policyKeys(files) {
   const shell = files["machine/env.zsh"].match(/case "\$__cd_k" in\s*([\s\S]*?)\)\s*;;/);
   assert.ok(shell, "storage shell key inventory");
@@ -145,7 +147,7 @@ function activePolicyKeys(files, accepted) {
   const shell = files["machine/env.zsh"];
   const start = shell.indexOf("# The runtime computes dependent defaults");
   assert.ok(start >= 0, "storage shell use boundary");
-  const used = new Set(shellReads(shell.slice(start)).filter((name) => accepted.has(name)));
+  const used = new Set(shellPolicyReads(shell.slice(start)).filter((name) => accepted.has(name)));
   const conf = uncomment(files["runtime/lib/conf.mjs"]);
   const runtime = Object.entries(files).filter(([name]) => name.startsWith("runtime/")).map(([, text]) => uncomment(text)).join("\n");
   const properties = new Set(tokens(runtime, /\b(?:conf|\w+\.conf)\s*(?:\.\s*([A-Za-z_][A-Za-z_0-9]*)|\[\s*["']([A-Za-z_][A-Za-z_0-9]*)["']\s*\])/g));
@@ -219,11 +221,13 @@ test("contract user variables and storage settings follow source reads", () => {
 test("contract storage path defaults agree with a fixture shell", () => {
   const s = fixture(), files = packageSources(), shell = files["machine/env.zsh"];
   fs.unlinkSync(s.config);
-  const marker = "\nunset STORAGE_CONF_VERSION", end = shell.lastIndexOf(marker);
+  const marker = "\n__cd_host drop", end = shell.lastIndexOf(marker);
   assert.ok(end >= 0, "shell storage capture point");
   const start = shell.indexOf("# The runtime computes dependent defaults");
-  const names = [...activePolicyKeys(files, policyKeys(files))].filter((name) => shellReads(shell.slice(start)).includes(name));
-  const capture = `\nprintf '%s\\n' ${names.map((name) => `"$${name}"`).join(" ")}\n`;
+  const names = [...activePolicyKeys(files, policyKeys(files))].filter((name) => shellPolicyReads(shell.slice(start)).includes(name));
+  assert.ok(names.includes("LAB_ROOT") && names.includes("DEV_EXTERNAL"), names.join());
+  assert.deepEqual(shellReads(shell).filter((name) => policyKeys(files).has(name)), [], "the ordinary names of the host are never read as policy");
+  const capture = `\nprintf '%s\\n' ${names.map((name) => `"$__cd_c_${name}"`).join(" ")}\n`;
   const file = mk(path.join(s.root, "capture-env.zsh"), shell.slice(0, end) + capture + shell.slice(end));
   const run = spawnSync("/bin/zsh", ["-f", file], {
     cwd: s.root, env: { ...s.env, DEV_ENV_INSPECT_ONLY: "1" }, encoding: "utf8", timeout: 15000

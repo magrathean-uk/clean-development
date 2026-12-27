@@ -13,6 +13,7 @@
 - `.clean-development-volume` may have any size, for the command as for the shell. The command refused a file of 64 KiB or more, although its first line was right.
 - `clean-development cleanup` no longer stops with `too many links` when the internal cache root is a link whose target is missing.
 - The time limit for one folder in `clean-development cleanup` now also holds for a folder with few entries that is slow to read. Such a folder could be offered although it had taken longer than the limit.
+- `env.zsh` no longer stops, or ends the shell, when the shell has made a variable with the name of a policy key or layout folder read-only. The routing follows the policy all the same.
 
 ## 2026.12.2 - 23 December 2026
 
