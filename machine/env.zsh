@@ -77,12 +77,20 @@ __cd_c_INTERNAL_ROOT="$DEVMACHINE/cache"
 __cd_c_LAB_ROOT=/Volumes/External/dev/lab
 __cd_c_MODELS_ROOT=/Volumes/External/models
 __cd_conf_ok=1
-# __cd_writable NAME: NAME can be assigned; its value is lost. A refused assignment to a readonly name ends this file, a
-#   POSIX-mode Bash and a shell with errexit. "printf -v" inside eval only fails there; Bash 3.2 does not even say so, so the
-#   value decides.
+# __cd_writable NAME: NAME takes any text; its value is then lost. Otherwise NAME keeps its value. A refused assignment to a
+#   readonly name ends this file, a POSIX-mode Bash and a shell with errexit. "printf -v" inside eval only fails there; Bash
+#   3.2 does not even say so, so the value decides. Two words, because a readonly name can hold one of them. An integer name
+#   takes them for variables, so they have to exist.
+__cd_yes=''; __cd_no=''
 __cd_writable() {
-  eval "printf -v $1 %s __cd_probe" 2>/dev/null || :
-  eval "[ \"\${$1-}\" = __cd_probe ]"
+  eval "__cd_was=\${$1-}"
+  for __cd_try in __cd_yes __cd_no; do
+    eval "printf -v $1 %s $__cd_try" 2>/dev/null || :
+    if eval "[ \"\${$1-}\" != $__cd_try ]"; then
+      eval "printf -v $1 %s \"\$__cd_was\"" 2>/dev/null || :
+      return 1
+    fi
+  done
 }
 # Writes are for the user's own shells: an inspection promises none, and what root creates here the user cannot change.
 __cd_write=1
@@ -495,7 +503,7 @@ export PATH
 # Optional host-specific settings are trusted shell code. Inspection mode must remain read-only and side-effect free.
 # __cd_host lend: keep the host's values of the policy keys and show the policy's under the ordinary names. restore: a name
 #   that env.private.zsh changed or unset stays as it left it, a host value returns (assigning, never unsetting, keeps its
-#   export attribute) and every other name is unset. A readonly name is left alone both times. drop: forget the policy
+#   export attribute) and every other name is unset. A readonly or integer name is left alone both times. drop: forget the policy
 #   values. STORAGE_CONF_VERSION is storage.conf's own and DEV_EXTERNAL is exported. Known limit: a zsh array with one of
 #   these names returns as one string.
 __cd_host() {
@@ -521,6 +529,10 @@ __cd_host() {
 #   Bash 3.2 still ends such a shell when a plain command inside the file fails.
 if [ "${DEV_ENV_INSPECT_ONLY:-}" != 1 ] && [ -r "$DEVMACHINE/env.private.zsh" ]; then
   __cd_host lend
+  __cd_k=STORAGE_CONF_VERSION
+  if __cd_writable "$__cd_k"; then
+    case "$__cd_defined" in *"|$__cd_k|"*) eval "$__cd_k=\$__cd_c_$__cd_k" ;; *) unset "$__cd_k" ;; esac
+  fi
   . "$DEVMACHINE/env.private.zsh" || :
   __cd_host restore
 fi
@@ -533,7 +545,7 @@ unset -f __cd_host __cd_writable __cd_want __cd_route __cd_mkdirs __cd_id_ok __c
 unset __cd_conf_ok __cd_p __cd_id __cd_idbad __cd_h __cd_key __cd_pre __cd_tail __cd_mode __cd_root __cd_mp __cd_dm __cd_dp __cd_dc \
   __cd_stamp __cd_keep __cd_cur __cd_fix_tmp __cd_defined __cd_line __cd_k __cd_v __cd_expand __cd_rest __cd_result __cd_name __cd_repl \
   __cd_cache __cd_work __cd_write __cd_ws __cd_seen __cd_new __cd_tmp __cd_lay __cd_ln __cd_lr __cd_lc __cd_lv __cd_lw __cd_lb __cd_item \
-  __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
+  __cd_yes __cd_no __cd_was __cd_try __cd_lk __cd_old __cd_pp __cd_pr __cd_pc
 
 # Marker: this file ran to the end in this process (not fed to launchd).
 export DEV_ENV_LOADED=1

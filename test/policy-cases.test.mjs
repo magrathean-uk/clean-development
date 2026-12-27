@@ -174,7 +174,7 @@ const KEYS = ["EXTERNAL_VOLUME", "EXTERNAL_VOLUME_ID", "EXTERNAL_ROOT", "EXTERNA
 const MODES = [["/bin/zsh", "-f"], ["/bin/zsh", "-f", "-e", "-u"], ["/bin/bash"], ["/bin/bash", "-e", "-u"], ["/bin/bash", "--posix"], ["/bin/bash", "--posix", "-e"]];
 for (const [shell, ...flags] of MODES) test(`read-only policy names of the host stop neither the shell nor the routing: ${[shell, ...flags].join(" ")}`, () => {
   const run = (s, script) => spawnSync(shell, [...flags, "-c", script, "fixture", ENV_ZSH], { cwd: s.root, env: { ...s.env, TMPDIR: s.root }, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 5000 });
-  for (const names of [[...KEYS, "DEV_RECORDS"], ["LAB_ROOT"], ["DEV_EXTERNAL"], ["DEV_RECORDS"]]) for (const value of ["host", "", "/host/path"]) for (const extension of [false, true]) {
+  for (const names of [[...KEYS, "DEV_RECORDS"], ["LAB_ROOT"], ["DEV_EXTERNAL"], ["DEV_RECORDS"]]) for (const value of ["host", "", "/host/path", "__cd_yes", "__cd_no"]) for (const extension of [false, true]) {
     const s = sim(), label = `${names.length} names, ${JSON.stringify(value)}, ${extension}`;
     fs.appendFileSync(s.config, 'DEV_LAYOUT="records keep DEV_RECORDS Paperwork"\nDEPS_CAP_GB=5\n');
     // The private file still sees the policy under the ordinary names that are free.
@@ -192,4 +192,10 @@ for (const [shell, ...flags] of MODES) test(`read-only policy names of the host 
   const r = run(s, 'LAB_ROOT=/host/lab; . "$1"; printf "%s|%s|%s|%s\\n" "$LAB_ROOT" "$MODELS_ROOT" "${EXTERNAL_ROOT-unset}" "$DEV_EXTERNAL"; set');
   assert.equal(r.stdout.split("\n", 1)[0], `/host/lab|/mine|unset|${s.vol}/dev`, r.stderr);
   assert.doesNotMatch(r.stdout, /^__cd_/m);
+  // An integer variable takes no path. It keeps its number, and the private file sees the version of the policy only.
+  fs.appendFileSync(s.config, "STORAGE_CONF_VERSION=1\n");
+  mk(path.join(s.home, "dev/machine/env.private.zsh"), 'export SEEN="${STORAGE_CONF_VERSION-unset}"\n');
+  const number = run(s, 'typeset -i DEPS_CAP_GB=5 LAB_ROOT=7 DEV_EXTERNAL=9; STORAGE_CONF_VERSION=8; . "$1"; printf "%s|" "$DEPS_CAP_GB" "$LAB_ROOT" "$DEV_EXTERNAL" "$DEVLAB" "$SEEN" "${STORAGE_CONF_VERSION-unset}"');
+  assert.equal(number.stdout, `5|7|9|${s.vol}/dev/lab|1|unset|`, number.stderr);
+  assert.equal(number.stderr, "");
 });

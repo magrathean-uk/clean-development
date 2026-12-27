@@ -388,7 +388,7 @@ Every shell selects the root again. What happens to a routed value that is alrea
 
 A script in an agent shell that wants another TMPDIR sets it inside the shell that uses it, because a nested zsh sets it again.
 
-A policy key that the calling shell uses as a variable itself gets its value back at the end, unless `env.private.zsh` changed it. DEV_EXTERNAL and STORAGE_CONF_VERSION are the exceptions. A key or layout variable that the calling shell has made read-only keeps its value, DEV_EXTERNAL included. The routing still follows the policy, and `env.private.zsh` then sees the value of the shell.
+A policy key that the calling shell uses as a variable itself gets its value back at the end, unless `env.private.zsh` changed it. DEV_EXTERNAL and STORAGE_CONF_VERSION are the exceptions. A key or layout variable that the calling shell has made read-only, or an integer, keeps its value, DEV_EXTERNAL included, and is not exported. The routing still follows the policy, and `env.private.zsh` then sees the value of the shell.
 
 ### What it writes
 
