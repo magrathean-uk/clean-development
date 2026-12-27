@@ -122,7 +122,7 @@ nodeTest("rollback takes only its own hook out of edited settings and leaves an 
   assert.deepEqual(seen, ["rolling-back"], "a rollback that is cut off leaves an unfinished receipt");
 });
 nodeTest("rollback leaves edited settings alone when writing them again would change a number", () => {
-  const withNumber = (number) => editedInstall((text) => text.replace("{", `{\n    "scale": ${number},`));
+  const withNumber = (number) => editedInstall((text) => text.replace(/^\{/, `{\n    "scale": ${number},`));
   for (const number of ["1e-400", "-1E-400", "0.000001e-330", "1.23456789e-320", "4.9e-324", "-0", "-0.0", "1e400", "12345678901234567890"]) {
     const { s, dir, journal, settingsFile, shim, edited } = withNumber(number), result = restore(journal, dir, s.env);
     assert.ok(edited.includes(`"scale": ${number},`));
