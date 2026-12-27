@@ -339,9 +339,17 @@ const hookCommand = (harness) => `"$HOME/dev/machine/runtime${HOOK_FILE}" sessio
 // The group that an install adds, as in fragments/, which a release folder does not contain.
 export const hookGroup = (harness) => ({ matcher: "startup|resume|clear|compact|fork",
   hooks: [{ type: "command", command: hookCommand(harness), timeout: 30, statusMessage: "clean-development" }] });
-// Whether JSON.parse and JSON.stringify keep the value of every number in the text.
+// The value of a JSON number as sign, significant digits and power of ten, so that 1.50e3 and 1500 are the same.
+function decimal(token) {
+  const [, sign, whole, fraction = "", power = "0"] = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token);
+  const digits = (whole + fraction).replace(/^0+/, ""), kept = digits.replace(/0+$/, "");
+  return `${sign}${kept}${kept && `e${Number(power) - fraction.length + digits.length - kept.length}`}`;
+}
+// Whether JSON.parse and JSON.stringify keep the value of every number in the text. Too many digits and too large a number
+// lose it, and so do one so small that it becomes zero or loses digits, and a negative zero.
 const plainNumbers = (text) => (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [])
-  .every((token) => Number.isFinite(Number(token)) && token.replace(/[eE].*/, "").replace(/\D/g, "").replace(/^0+/, "").length <= 15);
+  .every((token) => Number.isFinite(Number(token)) && token.replace(/[eE].*/, "").replace(/\D/g, "").replace(/^0+/, "").length <= 15
+    && decimal(token) === decimal(JSON.stringify(Number(token))));
 // `now` without the entry that the install added to the `before` settings, or null when that is not clear: a file that is
 // not valid or would not survive being written again, an entry that is there twice or that the user has customised, or an
 // older managed entry that would have to come back. fixedPositions: something else keeps the positions of the hooks, so none may move up.

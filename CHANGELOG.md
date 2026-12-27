@@ -15,6 +15,7 @@
 - The time limit for one folder in `clean-development cleanup` now also holds for a folder with few entries that is slow to read. Such a folder could be offered although it had taken longer than the limit.
 - `env.zsh` no longer stops, or ends the shell, when the shell has made a variable with the name of a policy key or layout folder read-only. The routing follows the policy all the same.
 - The installer reads the receipts of earlier installs once before it takes its lock, not twice, and once more under the lock.
+- A rollback leaves edited hook settings alone, and reports a conflict, when they hold a number so close to zero that writing the file again would change it, such as `1e-400`. The hook merge refuses such a file as well.
 
 ## 2026.12.2 - 23 December 2026
 

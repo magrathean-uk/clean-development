@@ -141,6 +141,31 @@ test("hook merge leaves a file alone that it could not write back as valid JSON"
   assert.equal(fs.readFileSync(target, "utf8"), '{"limit": 1e400}\n');
 });
 
+test("hook merge leaves a file alone when a number in it is so small that writing it would change it", () => {
+  const s = sim({ mounted: false }), target = path.join(s.home, ".claude/settings.json");
+  for (const number of ["1e-400", "-0.0001E-400", "1.23456789e-320", "1e-99999999999999999999"]) {
+    const text = `{"scale": ${number}}\n`;
+    mk(target, text);
+    const result = mergeHooks(s, "claude", target);
+    assert.equal(result.status, 1, number);
+    assert.equal(result.stderr, `merge-hooks: ${target}: the number ${number} is too close to zero and would change when the file is written\n`);
+    assert.equal(fs.readFileSync(target, "utf8"), text);
+  }
+  for (const number of ["0.0", "0e-999", "1e-7", "-1.5e-300", "5e-324", "2.2250738585072014e-308"]) {
+    mk(target, `{"scale": ${number}}\n`);
+    const result = mergeHooks(s, "claude", target);
+    assert.equal(result.status, 0, `${number}: ${result.stderr}`);
+    const written = fs.readFileSync(target, "utf8");
+    assert.equal(JSON.parse(written).scale, Number(number), number);
+    assert.match(written, /cd-hook/);
+    // With the current entry there is nothing to write, so no number matters.
+    const small = written.replace(/"scale": [^,]+/, '"scale": 1e-400');
+    fs.writeFileSync(target, small);
+    assert.equal(mergeHooks(s, "claude", target).status, 0, number);
+    assert.equal(fs.readFileSync(target, "utf8"), small);
+  }
+});
+
 test("hook merge names the file and the place that it cannot read", () => {
   const s = sim({ mounted: false }), target = path.join(s.home, ".claude/settings.json");
   for (const [text, reason] of [

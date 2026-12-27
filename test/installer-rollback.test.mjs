@@ -121,6 +121,25 @@ nodeTest("rollback takes only its own hook out of edited settings and leaves an 
   assert.equal(fs.existsSync(shim), false);
   assert.deepEqual(seen, ["rolling-back"], "a rollback that is cut off leaves an unfinished receipt");
 });
+nodeTest("rollback leaves edited settings alone when writing them again would change a number", () => {
+  const withNumber = (number) => editedInstall((text) => text.replace(/^\{/, `{\n    "scale": ${number},`));
+  for (const number of ["1e-400", "-1E-400", "0.000001e-330", "1.23456789e-320", "4.9e-324", "-0", "-0.0", "1e400", "12345678901234567890"]) {
+    const { s, dir, journal, settingsFile, shim, edited } = withNumber(number), result = restore(journal, dir, s.env);
+    assert.ok(edited.includes(`"scale": ${number},`));
+    assert.equal(result.status, "recovery-required", number);
+    assert.deepEqual(result.conflicts, [settingsFile], number);
+    assert.equal(fs.readFileSync(settingsFile, "utf8"), edited, number);
+    assert.equal(fs.existsSync(shim), true, `${number}: the hook in the settings still needs it`);
+  }
+  // The controls keep their value, also where JSON.stringify writes them in another way.
+  for (const number of ["0", "0.0", "0e-999", "7", "-2.50", "1e-7", "1.5e-300", "2.2250738585072e-308", "1500", "1.50E+3", "0.1", "123456789012345", "1e21"]) {
+    const { s, dir, journal, settingsFile, shim } = withNumber(number), result = restore(journal, dir, s.env), text = fs.readFileSync(settingsFile, "utf8");
+    assert.equal(result.status, "rolled-back", number);
+    assert.equal(JSON.parse(text).scale, Number(number), number);
+    assert.doesNotMatch(text, /cd-hook/, number);
+    assert.equal(fs.existsSync(shim), false, number);
+  }
+});
 nodeTest("rollback keeps the hook shim while settings that it cannot clean still call it", () => {
   const { s, dir, journal, settingsFile, shim, edited } = editedInstall((text) => text.replace("session-start claude", "session-start claude --custom"));
   const result = restore(journal, dir, s.env);
@@ -484,6 +503,12 @@ test("a rollback never gives a user's own hook the Codex state of another one, a
   run = rollback(number.s, number.id);
   assert.equal(run.status, 1, run.stdout);
   assert.equal(read(number.file), number.text);
+  // Nor would one that it reads as zero.
+  const tiny = edited(".claude/settings.json", (text) => text.replace(/^\{/, '{\n  "id": 1e-400,'));
+  run = rollback(tiny.s, tiny.id);
+  assert.equal(run.status, 1, run.stdout);
+  assert.deepEqual(JSON.parse(run.stdout).conflicts, [tiny.file]);
+  assert.equal(read(tiny.file), tiny.text);
 });
 
 test("the shim stays while the settings in CLAUDE_CONFIG_DIR still call it", () => {
