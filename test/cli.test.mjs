@@ -53,20 +53,20 @@ test("invalid kept-command arguments and unknown commands fail without acting", 
 });
 
 test("init previews detected directories, writes only explicitly, and refuses existing settings on retry", () => {
-  const s = sim({ mounted: false }); mk(path.join(s.root, "Package.swift"), "// package");
+  const s = sim({ mounted: false }); mk(path.join(s.cwd, "Package.swift"), "// package");
   const before = snapshot(s.root);
   let r = cli(s, ["init"]); assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout).buildDirs, [".build"]); assert.equal("heavy" in JSON.parse(r.stdout), false);
   assert.deepEqual(snapshot(s.root), before);
-  r = cli(s, ["init", "--write", s.root]); assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(loadProjectConfig(s.root).config.buildDirs, [".build"]);
+  r = cli(s, ["init", "--write", s.cwd]); assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(loadProjectConfig(s.cwd).config.buildDirs, [".build"]);
   const written = snapshot(s.root);
-  r = cli(s, ["init", "--write", s.root]); assert.equal(r.status, 1); assert.match(r.stderr, /exists; retaining/);
+  r = cli(s, ["init", "--write", s.cwd]); assert.equal(r.status, 1); assert.match(r.stderr, /exists; retaining/);
   assert.deepEqual(snapshot(s.root), written);
-  mk(path.join(s.root, ".clean-development.json"), JSON.stringify({ schemaVersion: 1, enabled: false, tools: { swift: true } }));
-  assert.equal(loadProjectConfig(s.root).version, 1);
-  assert.equal(loadProjectConfig(s.root).config.enabled, false);
-  assert.deepEqual(loadProjectConfig(s.root).config.buildDirs, [".build"]);
+  mk(path.join(s.cwd, ".clean-development.json"), JSON.stringify({ schemaVersion: 1, enabled: false, tools: { swift: true } }));
+  assert.equal(loadProjectConfig(s.cwd).version, 1);
+  assert.equal(loadProjectConfig(s.cwd).config.enabled, false);
+  assert.deepEqual(loadProjectConfig(s.cwd).config.buildDirs, [".build"]);
   const v1 = snapshot(s.root);
   assert.equal(cli(s, ["init", "--write"]).status, 1); assert.deepEqual(snapshot(s.root), v1);
 });
@@ -108,7 +108,7 @@ test("init and lanes refuse a folder that does not exist, and init agrees with l
   }
   assert.deepEqual(snapshot(s.root), before);
   // Without DIR both use the repository's top level. A folder below it is used when it is named, with a remark.
-  let r = cli({ ...s, root: sub }, ["init", "--write"]);
+  let r = cli({ ...s, cwd: sub }, ["init", "--write"]);
   assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `wrote ${path.join(repo, ".clean-development.json")}\n`); assert.equal(r.stderr, "");
   r = cli(s, ["init", "--write", sub]);
   assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `wrote ${path.join(sub, ".clean-development.json")}\n`);

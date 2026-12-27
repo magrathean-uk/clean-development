@@ -42,6 +42,8 @@ export function refuseMountedVolume(dir) {
   if (real.startsWith("/Volumes/")) throw new Error(`CLEAN_DEV_TEST_DIR is on a mounted volume (${real}); use a folder on the internal disk, such as one from mktemp -d /tmp/cdt.XXXXXX`);
 }
 // parent: an extra folder name between CLEAN_DEV_TEST_DIR and the fixture (fixture paths must not affect results).
+// cwd: the working folder of the commands below. It is a checkout of its own, because the lookup of a project would
+// otherwise go on into a repository that holds CLEAN_DEV_TEST_DIR. Only a test of that lookup runs a command elsewhere.
 // linkedHome: HOME is reached through a symbolic link above it; `realHome` is the same folder without the link.
 export function sim({ mounted = true, parent = "", volume = "External", linkedHome = false } = {}) {
   if (!process.env.CLEAN_DEV_TEST_DIR || !path.isAbsolute(process.env.CLEAN_DEV_TEST_DIR)) throw new Error("CLEAN_DEV_TEST_DIR must be absolute scratch");
@@ -52,7 +54,8 @@ export function sim({ mounted = true, parent = "", volume = "External", linkedHo
   const realHome = path.join(root, linkedHome ? "real-users" : "", "home");
   if (linkedHome) { fs.mkdirSync(realHome, { recursive: true }); fs.symlinkSync("real-users", path.join(root, "users")); }
   const home = linkedHome ? path.join(root, "users", "home") : realHome;
-  const vol = path.join(root, "Volumes", volume);
+  const vol = path.join(root, "Volumes", volume), cwd = path.join(root, "checkout");
+  fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
   fs.mkdirSync(path.join(home, "dev", "machine", "state", "clean-development"), { recursive: true });
   if (mounted) fs.mkdirSync(path.join(vol, "dev", "cache"), { recursive: true });
   const config = path.join(home, "dev", "machine", "storage.conf");
@@ -65,16 +68,16 @@ export function sim({ mounted = true, parent = "", volume = "External", linkedHo
     // A loaded machine may need longer to start the hook's second process than a user would want to wait.
     CLEAN_DEV_HOOK_WAIT_MS: "10000" };
   if (process.platform === "linux") env.CLEAN_DEV_LOCKF = path.join(plugin, "test", "support", "linux-lockf");
-  return { root, home, realHome, vol, config, env,
+  return { root, cwd, home, realHome, vol, config, env,
     ext: path.join(vol, "dev", "cache"), int: path.join(home, "dev", "machine", "cache") };
 }
 export function hook(s, event, harness, input = {}) {
   return spawnSync(process.execPath, [path.join(runtime, "bin", "cd-hook.mjs"), event, harness], {
-    input: JSON.stringify(input), cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
+    input: JSON.stringify(input), cwd: s.cwd, env: s.env, encoding: "utf8", timeout: 15000 });
 }
 export function cli(s, args) {
   return spawnSync(process.execPath, [path.join(runtime, "bin", "clean-development.mjs"), ...args], {
-    cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
+    cwd: s.cwd, env: s.env, encoding: "utf8", timeout: 15000 });
 }
 // For every fixture call of git: a commit may start housekeeping that goes on in the background and changes .git while a
 // test compares it.
