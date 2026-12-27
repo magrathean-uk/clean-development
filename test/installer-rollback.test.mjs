@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { hookShimPath, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
-import { installPackage, restore, treeDigest } from "../installer.mjs";
+import { hookGroup, installPackage, restore, treeDigest } from "../installer.mjs";
 import { mk, NO_MAINTENANCE, plugin, sim } from "./helpers.mjs";
 
 const test = (name, fn) => nodeTest(name, { skip: process.platform === "darwin" ? false : "Darwin-only: runs the real installer (kernel flock)" }, fn);
@@ -133,6 +133,154 @@ nodeTest("rollback keeps the hook shim while settings that it cannot clean still
   fs.writeFileSync(settingsFile, "{}\n");
   assert.equal(restore(journal, dir, s.env).status, "rolled-back");
   assert.equal(fs.existsSync(shim), false);
+});
+
+
+nodeTest("the installer knows the hook entry of each fragment, which a release does not contain", () => {
+  for (const harness of ["claude", "codex"])
+    assert.deepEqual([hookGroup(harness)], JSON.parse(fs.readFileSync(path.join(plugin, `fragments/${harness}-hooks.json`), "utf8")).hooks.SessionStart);
+});
+// For both harnesses: what a rollback does with settings that the user has edited since a first install.
+function rollbackOf(harness, change, { before = { model: "old" } } = {}) {
+  const s = sim({ mounted: false }), dir = path.join(s.root, "receipt"), shim = mk(hookShimPath(s.env), "shim");
+  const file = path.join(s.home, harness === "claude" ? ".claude/settings.json" : ".codex/hooks.json"), text = (doc) => `${JSON.stringify(doc, null, 2)}\n`;
+  const doc = { ...before, hooks: { SessionStart: [hookGroup(harness)] } }, after = text(doc);
+  mk(path.join(dir, "files", "1"), text(before));
+  mk(file, change(structuredClone(doc), text) ?? after);
+  for (const p of [shim, file]) fs.chmodSync(p, 0o600);
+  const journal = { id: "receipt", status: "committed", completedAt: "then", files: [entry(shim, 0, null, "shim"), entry(file, 1, text(before), after)] };
+  return { s, file, shim, edited: fs.readFileSync(file, "utf8"), run: () => restore(journal, dir, s.env) };
+}
+for (const harness of ["claude", "codex"]) nodeTest(`rollback keeps a hook entry that is no longer as the ${harness} install wrote it, and the shim with it`, () => {
+  const group = (doc) => doc.hooks.SessionStart[0];
+  for (const [name, change] of Object.entries({
+    timeout: (doc) => { group(doc).hooks[0].timeout = 5; },
+    matcher: (doc) => { group(doc).matcher = "startup"; },
+    "no matcher": (doc) => { delete group(doc).matcher; },
+    "another key": (doc) => { group(doc).hooks[0].async = true; },
+    "a key of the group": (doc) => { group(doc).note = "mine"; },
+    "a duplicate": (doc) => { doc.hooks.SessionStart.push(structuredClone(group(doc))); },
+    "a duplicate in the group": (doc) => { group(doc).hooks.push(structuredClone(group(doc).hooks[0])); }
+  })) {
+    const { file, shim, edited, run } = rollbackOf(harness, (doc, text) => { change(doc); return text(doc); });
+    const result = run();
+    assert.equal(result.status, "recovery-required", name);
+    assert.deepEqual(result.conflicts, [file], name);
+    assert.equal(fs.readFileSync(file, "utf8"), edited, name);
+    assert.equal(fs.readFileSync(shim, "utf8"), "shim", name);
+  }
+  // The controls: an entry that nobody has touched, alone or beside changes elsewhere.
+  for (const change of [() => null, (doc, text) => text({ ...doc, model: "new" }), (doc, text) => {
+    group(doc).hooks.push({ type: "command", command: "other-tool" });
+    return text(doc);
+  }]) {
+    const { file, shim, run } = rollbackOf(harness, change);
+    assert.equal(run().status, "rolled-back");
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /cd-hook/);
+    assert.equal(fs.existsSync(shim), false);
+  }
+});
+
+nodeTest("the shim stays while any settings file calls it, in every JSON spelling, and goes with the last caller", () => {
+  const call = (harness) => JSON.stringify({ hooks: { SessionStart: [hookGroup(harness)] } });
+  const spellings = { plain: (text) => text, "escaped slashes": (text) => text.replaceAll("/", "\\/"), "code points": (text) => text.replaceAll("/", "\\u002f") };
+  for (const [spelling, spell] of Object.entries(spellings)) for (const place of ["default", "moved", "restored", "conflict"]) {
+    const name = `${place}, ${spelling}`, s = sim({ mounted: false }), dir = path.join(s.root, "receipt"), shim = mk(hookShimPath(s.env), "shim");
+    if (place === "moved") s.env.CODEX_HOME = path.join(s.home, ".codex-work");
+    const caller = path.join(s.home, { default: ".codex/hooks.json", moved: ".codex-work/hooks.json" }[place] ?? ".claude/settings.json");
+    const text = call(place === "default" || place === "moved" ? "codex" : "claude");
+    const before = spell(place === "conflict" ? text.replace('"timeout":30', '"timeout":5') : text), files = [entry(shim, 0, null, "shim")];
+    mk(caller, before);
+    if (place === "restored") {
+      // The backup already had the hook, so putting it back brings a caller.
+      mk(path.join(dir, "files", "1"), before);
+      fs.writeFileSync(caller, "after");
+      files.push(entry(caller, 1, before, "after"));
+    }
+    if (place === "conflict") files.push(entry(caller, 1, null, "after"));
+    for (const p of [shim, caller]) fs.chmodSync(p, 0o600);
+    const journal = { id: "receipt", status: "committed", completedAt: "then", files }, result = restore(journal, dir, s.env);
+    assert.equal(result.status, place === "conflict" ? "recovery-required" : "rolled-back", name);
+    assert.equal(fs.readFileSync(caller, "utf8"), before, name);
+    assert.equal(fs.readFileSync(shim, "utf8"), "shim", name);
+    assert.deepEqual(result.preserved, [shim], name);
+    assert.ok(result.notes.includes(`${shim} stays, because ${caller} still calls it`), `${name}: ${result.notes.join("\n")}`);
+    fs.writeFileSync(caller, "{}\n");
+    assert.deepEqual(restore({ ...journal, status: "recovery-required" }, dir, s.env).conflicts, place === "restored" ? [caller] : [], name);
+    assert.equal(fs.existsSync(shim), false, `${name}: nothing calls it any more`);
+  }
+});
+
+nodeTest("the shim stays while a settings file cannot be judged", () => {
+  for (const [text, stays] of [["{ broken", true], ['{"model": "x"} // note', true], ["", false], ["\uFEFF{}\n", false]]) {
+    const s = sim({ mounted: false }), shim = mk(hookShimPath(s.env), "shim"), file = mk(path.join(s.home, ".claude/settings.json"), text);
+    fs.chmodSync(shim, 0o600);
+    const result = restore({ id: "receipt", status: "committed", files: [entry(shim, 0, null, "shim")] }, path.join(s.root, "receipt"), s.env);
+    assert.equal(fs.existsSync(shim), stays, JSON.stringify(text));
+    assert.equal(result.notes.some((note) => note.includes(`${file} cannot be read and may still call it`)), stays, JSON.stringify(text));
+  }
+});
+
+// A policy that the user writes while an install is prepared. The local one differs from the packaged one in its cache root.
+const POLICY = { kept: "preserve existing policy/defaults", source: "install source policy" };
+const localPolicy = (s) => fs.readFileSync(s.config, "utf8").replace(/^INTERNAL_ROOT=.*$/m, "INTERNAL_ROOT=$HOME/dev/my-cache");
+const createdPolicy = (s, phase) => {
+  const mine = localPolicy(s);
+  assert.ok(mine.includes("my-cache"));
+  fs.unlinkSync(s.config);
+  return { mine, onPhase: (p) => { if (p === phase) fs.writeFileSync(s.config, mine); } };
+};
+nodeTest("a preview does not plan to replace a storage.conf that appears during the preparation", () => {
+  for (const replaceConfig of [false, true]) {
+    const s = sim({ mounted: false }), { mine, onPhase } = createdPolicy(s, "preflight");
+    const plan = installPackage(plugin, s.env, { config: true, replaceConfig, dryRun: true, onPhase });
+    assert.equal(plan.policy, replaceConfig ? POLICY.source : POLICY.kept);
+    assert.equal(plan.files.includes(s.config), replaceConfig);
+    assert.equal(plan.notes.some((note) => note.startsWith(`${s.config} was created during the install and stays`)), !replaceConfig);
+    assert.equal(fs.readFileSync(s.config, "utf8"), mine);
+  }
+  const s = sim({ mounted: false }), { onPhase } = createdPolicy(s, "never");
+  assert.equal(installPackage(plugin, s.env, { config: true, dryRun: true, onPhase }).policy, POLICY.source);
+  assert.throws(() => installPackage(plugin, s.env, { config: true, dryRun: true, onPhase: () => fs.writeFileSync(s.config, "NO_SUCH_KEY=1\n") }), /storage\.conf invalid/);
+});
+
+test("a storage.conf that appears during an install stays and applies, and only --replace-config replaces it", () => {
+  for (const phase of ["preflight", "staged", "rollback-recorded"]) for (const replaceConfig of [false, true]) {
+    const name = `${phase}, replace ${replaceConfig}`, s = sim({ mounted: false }), { mine, onPhase } = createdPolicy(s, phase);
+    const run = () => installPackage(plugin, s.env, { config: true, replaceConfig, onPhase });
+    if (replaceConfig && phase !== "preflight") {
+      // Its backup is made before these phases, so an explicit replacement stops instead of losing the new file.
+      assert.throws(run, /activation conflict: .*storage\.conf/, name);
+      assert.equal(fs.readFileSync(s.config, "utf8"), mine, name);
+      continue;
+    }
+    const result = run(), receipt = JSON.parse(fs.readFileSync(result.receipt, "utf8"));
+    assert.equal(result.status, "committed", name);
+    assert.deepEqual([result.policy, receipt.policy], Array(2).fill(replaceConfig ? POLICY.source : POLICY.kept), name);
+    assert.equal(fs.readFileSync(s.config, "utf8") === mine, !replaceConfig, name);
+    assert.equal(fs.existsSync(path.join(s.home, "dev/my-cache/deps")), !replaceConfig, `${name}: the folders are those of the policy in force`);
+    const undone = rollback(s, receipt.id);
+    assert.equal(undone.status, 0, undone.stderr);
+    assert.equal(fs.readFileSync(s.config, "utf8"), mine, `${name}: a rollback keeps it or brings it back`);
+  }
+});
+
+test("a rollback on a real installation keeps a changed hook entry, and removes the shim once the entry is gone", () => {
+  for (const [harness, relative] of [["claude", ".claude/settings.json"], ["codex", ".codex/hooks.json"]]) {
+    const s = sim({ mounted: false }), file = mk(path.join(s.home, relative), "{}\n"), id = receiptId(installPackage(plugin, s.env));
+    const edited = fs.readFileSync(file, "utf8").replace(/"timeout": \d+/, '"timeout": 5');
+    assert.ok(edited.includes('"timeout": 5'));
+    fs.writeFileSync(file, edited);
+    const first = rollback(s, id);
+    assert.equal(first.status, 1, first.stdout);
+    assert.deepEqual(JSON.parse(first.stdout).conflicts, [file]);
+    assert.equal(fs.readFileSync(file, "utf8"), edited);
+    assert.equal(spawnSync("/bin/sh", [hookShimPath(s.env), "session-start", harness], { env: s.env }).status, 0, "the command in the settings still works");
+    fs.writeFileSync(file, "{}\n");
+    const last = installer(s, "--recover", id);
+    assert.equal(last.status, 0, last.stderr);
+    assert.equal(fs.existsSync(hookShimPath(s.env)), false);
+  }
 });
 
 test("an install whose backups are gone can be ended and the one below it rolled back", () => {

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { probeLock, readHeldBody, stateFsSupported, testStop, unlinkHeld, withLock } from "./install-lock.mjs";
 
@@ -333,13 +334,17 @@ function replaceUnchanged(p, data, mode, id, before) {
 }
 
 const MANAGED_HOOK = /Application Support\/clean-development|\/runtime\/clean-development\/|\/clean-development\/runtime\//;
-const hookCommand = (harness) => `"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" session-start ${harness}`;
+const HOOK_FILE = "/clean-development/active/bin/cd-hook";
+const hookCommand = (harness) => `"$HOME/dev/machine/runtime${HOOK_FILE}" session-start ${harness}`;
+// The group that an install adds, as in fragments/, which a release folder does not contain.
+export const hookGroup = (harness) => ({ matcher: "startup|resume|clear|compact|fork",
+  hooks: [{ type: "command", command: hookCommand(harness), timeout: 30, statusMessage: "clean-development" }] });
 // Whether JSON.parse and JSON.stringify keep the value of every number in the text.
 const plainNumbers = (text) => (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [])
   .every((token) => Number.isFinite(Number(token)) && token.replace(/[eE].*/, "").replace(/\D/g, "").replace(/^0+/, "").length <= 15);
 // `now` without the entry that the install added to the `before` settings, or null when that is not clear: a file that is
-// not valid or would not survive being written again, an entry that the user has customised, or an older managed entry
-// that would have to come back. fixedPositions: something else keeps the positions of the hooks, so none may move up.
+// not valid or would not survive being written again, an entry that is there twice or that the user has customised, or an
+// older managed entry that would have to come back. fixedPositions: something else keeps the positions of the hooks, so none may move up.
 function withoutHook(now, before, harness, fixedPositions) {
   const text = now.toString("utf8"), bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -351,13 +356,18 @@ function withoutHook(now, before, harness, fixedPositions) {
   if (!managed(doc.hooks)) return now;
   const groups = doc.hooks.SessionStart;
   if (!Array.isArray(groups)) return null;
+  // Exactly one entry, with the matcher and all values that the install gave it.
+  const { hooks: [added], ...settings } = hookGroup(harness);
+  const own = groups.flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : [])
+    .filter((handler) => handler?.command === added.command).map((handler) => ({ handler, group })));
+  if (own.length !== 1 || !isDeepStrictEqual(own[0].handler, added) || !isDeepStrictEqual({ ...own[0].group, hooks: null }, { ...settings, hooks: null })) return null;
   const kept = groups.flatMap((group) => {
     if (!Array.isArray(group?.hooks)) return [group];
-    const handlers = group.hooks.filter((handler) => handler?.command !== hookCommand(harness));
+    const handlers = group.hooks.filter((handler) => handler?.command !== added.command);
     return handlers.length === group.hooks.length ? [group] : handlers.length ? [{ ...group, hooks: handlers }] : [];
   });
   const others = (list) => list.flatMap((group, g) => (Array.isArray(group?.hooks) ? group.hooks : [])
-    .flatMap((handler, h) => (handler?.command === hookCommand(harness) ? [] : [`${g}:${h}`]))).join();
+    .flatMap((handler, h) => (handler?.command === added.command ? [] : [`${g}:${h}`]))).join();
   if (fixedPositions && others(groups) !== others(kept)) return null;
   if (kept.length || Object.hasOwn(old.hooks ?? {}, "SessionStart")) doc.hooks.SessionStart = kept; else delete doc.hooks.SessionStart;
   if (!Object.keys(doc.hooks).length && !Object.hasOwn(old, "hooks")) delete doc.hooks;
@@ -417,10 +427,11 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
       } else if (!usable) conflict(file, `the backup of ${file} is missing or damaged: ${backup}`);
       else if (bytes) replaceUnchanged(file, bytes, entry.beforeMode, journal.id, { hash: digest, mode });
       else {
-        // Also the settings of a harness that lives elsewhere: an install tells the user how to merge the hook there.
+        // Every settings file counts, whatever happened to it above: it may have called the shim before this install. Also
+        // the settings of a harness that lives elsewhere: an install tells the user how to merge the hook there.
         const elsewhere = harnesses(env).filter((target) => target.folder).map((target) => path.resolve(target.folder, path.basename(target.path)));
-        const callers = file === owned.shim ? [...new Set([...[...conflicts, ...accepted].filter((p) => hooks.has(p)), ...elsewhere])].filter(namesShim) : [];
-        if (callers.length) { preserved.push(file); notes.push(`${file} stays, because ${callers.join(" and ")} still calls it`); continue; }
+        const callers = file === owned.shim ? [...new Set([...hooks.keys(), ...elsewhere])].flatMap((p) => { const why = shimCaller(p); return why ? [`${p} ${why}`] : []; }) : [];
+        if (callers.length) { preserved.push(file); notes.push(`${file} stays, because ${callers.join(" and ")}`); continue; }
         fs.unlinkSync(file);
         // Only a folder that the install made and that is empty again.
         if (entry.createdFolder) try { fs.rmdirSync(path.dirname(file)); } catch { /* in use */ }
@@ -441,9 +452,15 @@ export function restore(journal, dir, env, { acceptCurrent = false } = {}) {
   }
   return { status: journal.status, conflicts, preserved: journal.preserved, notes };
 }
-// In doubt it does: a hook that calls a missing file would fail every session.
-function namesShim(file) {
-  try { return fs.readFileSync(file, "utf8").includes("/clean-development/active/bin/cd-hook"); } catch (e) { return e.code !== "ENOENT"; }
+// Why the shim has to stay for this settings file, or null. In doubt it stays: a hook that calls a missing file would fail
+// every session. JSON can spell a path in several ways, so the values count and not only the text.
+function shimCaller(file) {
+  const calls = "still calls it", unclear = "cannot be read and may still call it";
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch (e) { return ["ENOENT", "ENOTDIR"].includes(e.code) ? null : unclear; }
+  if (text.includes(HOOK_FILE)) return calls;
+  try { return JSON.stringify(JSON.parse(text.replace(/^\uFEFF/, ""))).includes(HOOK_FILE) ? calls : null; }
+  catch { return text.trim() ? unclear : null; }
 }
 // The one line for a run that left files in conflict.
 const unresolved = (env, id, conflicts) => `not restored: ${conflicts.join(", ")}. Look at ${conflicts.length > 1 ? "these files" : "this file"}, `
@@ -502,8 +519,12 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   const dest = path.join(runtimeRoot(env), version);
   const useSourcePolicy = config && (replaceConfig || !lstatOrNull(owned.policy));
   const sourcePolicy = path.join(src, "machine", "storage.conf"), sourceEnvironment = path.join(src, "machine", "env.zsh");
-  const conf = loadConf(env, useSourcePolicy ? { text: fs.readFileSync(sourcePolicy, "utf8") } : {});
-  if (!conf.valid) throw new Error(`storage.conf invalid: ${conf.errors.join("; ")}`);
+  const readPolicy = (supplied) => {
+    const policy = loadConf(env, supplied);
+    if (!policy.valid) throw new Error(`storage.conf invalid: ${policy.errors.join("; ")}`);
+    return policy;
+  };
+  let conf = readPolicy(useSourcePolicy ? { text: fs.readFileSync(sourcePolicy, "utf8") } : {});
   if (!safeDirectory(home, machine)) throw unsafePath("unsafe machine directory topology", home, machine);
   if (!safeDirectory(home, stateDir(env)) || !safeDirectory(home, path.dirname(dest))) throw new Error("unsafe install state/runtime topology");
   const installed = checkRelease(dest, digest, runtime, installerFiles);
@@ -514,7 +535,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   if (config) {
     files.push(...privateSidecars(src, env));
     files.push({ path: owned.environment, data: fs.readFileSync(sourceEnvironment), mode: 0o644 });
-    if (useSourcePolicy) files.push({ path: owned.policy, data: fs.readFileSync(sourcePolicy), mode: 0o644 });
+    if (useSourcePolicy) files.push({ path: owned.policy, data: fs.readFileSync(sourcePolicy), mode: 0o644, createOnly: !replaceConfig });
   } else if (lstatOrNull(owned.environment) && !fs.readFileSync(owned.environment).equals(fs.readFileSync(sourceEnvironment)))
     notes.push(`${owned.environment} differs from the one in release ${version}; add --config to install that one, so that shells and commands follow the same rules`);
   let hooks;
@@ -539,11 +560,15 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   const colimaSidecar = files.find((f) => f.path === owned.colima);
   if (config && colimaSidecar) check("/bin/sh", ["-n", colimaSidecar.source], env);
   if (config) for (const shell of ["/bin/zsh", "/bin/bash"]) check(shell, ["-f", "-n", sourceEnvironment], env);
-  const candidates = [conf.internalRoot], expected = detect(conf, env, { probe: false, create: false });
-  if (expected.mode === "external") candidates.push(conf.externalCache);
-  for (const root of candidates) for (const sub of ["deps", "builds", "scratch"]) {
-    if (!safeDirectory(root, layout(root)[sub], { missingAnchor: true })) throw new Error(`unsafe cache layout: ${layout(root)[sub]}`);
-  }
+  // What the policy selects now, after a check of the cache folders that the install would create.
+  const checkCaches = () => {
+    const found = detect(conf, env, { probe: false, create: false });
+    for (const root of [conf.internalRoot, ...(found.mode === "external" ? [conf.externalCache] : [])]) for (const sub of ["deps", "builds", "scratch"]) {
+      if (!safeDirectory(root, layout(root)[sub], { missingAnchor: true })) throw new Error(`unsafe cache layout: ${layout(root)[sub]}`);
+    }
+    return found;
+  };
+  let expected = checkCaches();
   const dev = path.dirname(machine);
   if ((lstatOrNull(dev)?.mode ?? 0) & 0o022) notes.push(`other accounts can write to ${dev} and could replace what your shells run; to stop that, run chmod go-w ${quote(dev)}`);
   const loose = looseEntries(env, dest);
@@ -554,8 +579,18 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   const editNote = (file, copy) => `replaces local changes: ${file.path}; ${copy}${file.path === owned.environment ? `. Settings of this Mac belong in ${owned.privateEnvironment}` : ""}`;
   const plan = { version, digest, digestAlgorithm: DIGEST_ALGORITHM, runtime: dest,
     files: files.map((f) => f.path), policy: useSourcePolicy ? "install source policy" : "preserve existing policy/defaults" };
+  // A policy that somebody wrote while the install was prepared stays and applies. Only --replace-config replaces it.
+  const keepPolicy = () => {
+    conf = readPolicy({});
+    expected = checkCaches();
+    files.splice(files.findIndex((file) => file.path === owned.policy), 1);
+    Object.assign(plan, { files: files.map((f) => f.path), policy: "preserve existing policy/defaults" });
+    notes.push(...conf.warnings, `${owned.policy} was created during the install and stays as it is; --replace-config replaces it`);
+  };
+  const policyAppeared = () => useSourcePolicy && !replaceConfig && !!lstatOrNull(owned.policy);
   onPhase("preflight");
   if (dryRun) {
+    if (policyAppeared()) keepPolicy();
     for (const file of files) if (replacesEdit(file, activationState(home, file.path).bytes)) notes.push(editNote(file, "the install keeps a copy"));
     return { status: "preview", ...plan, pending: pending && { id: pending.id, status: pending.status, receipt: pending.receipt, recover: pending.recover }, notes };
   }
@@ -565,6 +600,7 @@ export function installPackage(src, env, { config = false, replaceConfig = false
   return withInstallLock(env, { explicit: false }, () => {
     const unfinished = pendingTransaction(env);
     if (unfinished) throw new Error(unfinished.message);
+    if (policyAppeared()) keepPolicy();
     for (const entry of loose) try { fs.chmodSync(entry.path, entry.mode); } catch (e) { if (e.code !== "ENOENT") throw e; }
     const root = receiptsDir(env);
     const id = transactionId(lstatOrNull(root) ? fs.readdirSync(root) : []), dir = path.join(root, id);
@@ -630,6 +666,10 @@ export function installPackage(src, env, { config = false, replaceConfig = false
           continue;
         }
         onPhase(`file-${index}`);
+      }
+      if (journal.files.some((entry) => entry.path === owned.policy && !entry.intent && !unchangedEntry(entry))) {
+        keepPolicy();
+        journal.policy = plan.policy;
       }
       ensureLayout(conf.internalRoot);
       const d = detect(conf, env);
