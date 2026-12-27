@@ -302,12 +302,23 @@ test("the limit for one folder holds for a folder with few entries that is slow 
   const result = timed(() => cleanup(env, { project, now, budgetMs: 40000 }));
   assert.deepEqual(paths(result), [quick]);
   has(result, `skipped: ${late} (not measured within 1 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
+  // A first look of 750 ms is shorter than the limit. A folder that took two seconds gets no second look, even if that
+  // would be quick.
+  const { readdirSync } = fs;
+  let clock = 0, looks = 0;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.method(fs, "readdirSync", (p, ...rest) => { if (p === late && ++looks === 1) clock += 2000; return readdirSync(p, ...rest); });
+  const short = cleanup(env, { project, now, budgetMs: 15000 });
+  t.mock.restoreAll();
+  assert.equal(looks, 1);
+  assert.deepEqual(paths(short), [quick]);
+  has(short, `skipped: ${late} (not measured within 1 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
   // Over the short first look, but within the limit of 60 seconds.
   const list = timed(() => cleanup(s.env, { project, now, budgetMs: 25000 }));
   assert.deepEqual(paths(list), [late, quick]);
   // The same limit holds for the look before the move.
-  const { readdirSync } = fs;
-  let clock = 0, armed = false;
+  let armed = false;
+  clock = 0;
   t.mock.method(performance, "now", () => clock);
   t.mock.method(fs, "readdirSync", (p, ...rest) => { if (armed && p === late) clock += 61000; return readdirSync(p, ...rest); });
   const { fsyncSync } = fs;

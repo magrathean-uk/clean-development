@@ -57,13 +57,13 @@ export function protection(item, { keep, ignored, kind, budget = {} }) {
   // Work in a worktree also shows in the files Git keeps for it elsewhere.
   const activity = kind === "a" ? gitActivity(item) : 0;
   if (activity > (budget.newerThan ?? Infinity)) return { skipped: RECENT };
-  const late = (end) => `not measured within ${seconds(end - started)}; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit`;
+  const end = budget.limit ?? budget.deadline ?? Infinity;
+  const late = () => ({ over: "time", skipped: `not measured within ${seconds(end - started)}; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit` });
   let found;
   try { found = walk(item, { marker: KEEP_MARKER, ignored, worktrees: kind === "a" ? "below" : "all", ...budget }); }
   catch (e) {
     if (!(e instanceof BudgetError)) throw e;
-    return { over: e.reason, skipped: e.reason === "entries" ? `more than ${budget.maxEntries} entries; CLEAN_DEV_CLEANUP_MAX_ENTRIES raises this limit`
-      : late(budget.deadline) };
+    return e.reason === "entries" ? { over: "entries", skipped: `more than ${budget.maxEntries} entries; CLEAN_DEV_CLEANUP_MAX_ENTRIES raises this limit` } : late();
   }
   const { marked, ignored: name, worktree, recent, ...fingerprint } = found;
   if (marked) return { kept: `contains ${KEEP_MARKER}` };
@@ -73,8 +73,7 @@ export function protection(item, { keep, ignored, kind, budget = {} }) {
   if (worktree) return { skipped: worktree === item ? "is a linked Git worktree" : `contains the linked Git worktree ${path.relative(item, worktree)}` };
   if (recent) return { skipped: RECENT };
   // walk() reads the clock at every 16th entry, so a folder with few entries can end late without a word.
-  const end = budget.limit ?? budget.deadline ?? Infinity;
-  if (performance.now() > end) return { over: "time", skipped: late(end) };
+  if (performance.now() > end) return late();
   return { fingerprint: { ...fingerprint, newest: Math.max(fingerprint.newest, activity) } };
 }
 
@@ -147,7 +146,8 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
       const checked = protection(item, { keep, ignored, kind, budget });
       if (checked.over) {
         if (performance.now() > deadline) { skip(item, "not finished when the time ran out"); throw new Incomplete(); }
-        if (checked.over === "time" && share < candidateBudgetMs(env)) return true;
+        // A second look must not let in what has already taken longer than the full limit.
+        if (checked.over === "time" && performance.now() <= budget.limit) return true;
         leaveOut(item, checked.skipped);
       } else if (checked.kept) note(`kept: ${item} (${checked.kept})`);
       else if (checked.skipped) skip(item, checked.skipped);
