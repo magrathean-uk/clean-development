@@ -165,3 +165,31 @@ for (const shell of SHELLS) test(`${shell}: a managed folder exports its variabl
   assert.equal(sourced(s, shell, 'printf %s "$DEV_WORKSHOP"'), homeWork(s));
   assert.equal(loadConf(s.env).devLayout[0].variable, "DEV_WORKSHOP");
 });
+
+// Every policy key and the variables of the layout belong to the host as well. It can have made them read-only, which no
+// file can undo, and the shell that loads env.zsh must go on.
+const KEYS = ["EXTERNAL_VOLUME", "EXTERNAL_VOLUME_ID", "EXTERNAL_ROOT", "EXTERNAL_CACHE", "INTERNAL_ROOT", "LAB_ROOT", "MODELS_ROOT", "SD_VOLUME",
+  "DEV_EXTERNAL", "STORAGE_CONF_VERSION", "DEV_TOP_ALLOW", "HOME_DOT_ALLOW", "HOME_DOTFILE_ALLOW", "DEV_DOT_ALLOW", "DEV_LAYOUT", "DEV_EXTERNAL_LAYOUT",
+  "DEV_RULE", "DEV_IGNORE", "DEV_EXTERNAL_IGNORE", "DEV_REPO_DIRS", "DEV_SIZE_DIRS", ...NUMBERS];
+const MODES = [["/bin/zsh", "-f"], ["/bin/zsh", "-f", "-e", "-u"], ["/bin/bash"], ["/bin/bash", "-e", "-u"], ["/bin/bash", "--posix"], ["/bin/bash", "--posix", "-e"]];
+for (const [shell, ...flags] of MODES) test(`read-only policy names of the host stop neither the shell nor the routing: ${[shell, ...flags].join(" ")}`, () => {
+  const run = (s, script) => spawnSync(shell, [...flags, "-c", script, "fixture", ENV_ZSH], { cwd: s.root, env: { ...s.env, TMPDIR: s.root }, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 5000 });
+  for (const names of [[...KEYS, "DEV_RECORDS"], ["LAB_ROOT"], ["DEV_EXTERNAL"], ["DEV_RECORDS"]]) for (const value of ["host", "", "/host/path"]) for (const extension of [false, true]) {
+    const s = sim(), label = `${names.length} names, ${JSON.stringify(value)}, ${extension}`;
+    fs.appendFileSync(s.config, 'DEV_LAYOUT="records keep DEV_RECORDS Paperwork"\nDEPS_CAP_GB=5\n');
+    // The private file still sees the policy under the ordinary names that are free.
+    if (extension) mk(path.join(s.home, "dev/machine/env.private.zsh"), 'export SEEN="$MODELS_ROOT"\n');
+    const show = 'printf "%s|" "$DEV_ENV_LOADED" "$CLEAN_DEV_MODE" "$DEVCACHE" "$CLEAN_DEV_WORK" "$DEVLAB" "$DEVDRIVE" "${SEEN-}"';
+    const r = run(s, `readonly ${names.map((name) => `${name}='${value}'`).join(" ")}; . "$1"; . "$1"; ${show}; printf "%s|" ${names.map((name) => `"$${name}"`).join(" ")}; echo end`);
+    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+    assert.equal(r.stderr, "", label);
+    const seen = !extension ? "" : names.includes("MODELS_ROOT") ? value : path.join(s.vol, "models");
+    assert.equal(r.stdout, `1|external|${s.ext}|${path.join(s.vol, "dev")}|${path.join(s.vol, "dev/lab")}|${path.join(s.vol, "dev")}|${seen}|${`${value}|`.repeat(names.length)}end\n`, label);
+  }
+  // Free names behave as before: the host's value comes back and nothing of the policy stays behind.
+  const s = sim();
+  mk(path.join(s.home, "dev/machine/env.private.zsh"), "MODELS_ROOT=/mine\n");
+  const r = run(s, 'LAB_ROOT=/host/lab; . "$1"; printf "%s|%s|%s|%s\\n" "$LAB_ROOT" "$MODELS_ROOT" "${EXTERNAL_ROOT-unset}" "$DEV_EXTERNAL"; set');
+  assert.equal(r.stdout.split("\n", 1)[0], `/host/lab|/mine|unset|${s.vol}/dev`, r.stderr);
+  assert.doesNotMatch(r.stdout, /^__cd_/m);
+});

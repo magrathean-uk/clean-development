@@ -162,7 +162,7 @@ One gap remains. A file, a keep marker or an ignored name that is written after 
 
 Cleanup and full reports hold one lock for the whole machine as long as they run: a kernel lock on `~/dev/machine/state/clean-development/scan.lock`, taken with `/usr/bin/lockf`. The tool needs a `lockf` that accepts a file descriptor. When another run holds the lock, the command exits 75 at once and names that process if it can. When the lock cannot be taken at all, it exits 2. It never runs unlocked. The text in the file only serves that message; the kernel lock is the only proof.
 
-On macOS both commands run themselves once under `/usr/sbin/taskpolicy -b`, when it is there. The first process passes on output, exit code, SIGINT, SIGTERM and SIGHUP. When a signal ends the run, it exits with 128 plus the signal number. A working process that waits for a drive that has stopped answering cannot end. The first process then exits with the same number after two seconds, or soon after a second signal, and the other one holds the lock until the drive answers.
+On macOS both commands run themselves once under `/usr/sbin/taskpolicy -b`, when it is there. The first process passes on output, exit code, SIGINT, SIGTERM and SIGHUP. When a signal ends the run, it exits with 128 plus the signal number. A working process that waits for a drive that has stopped answering cannot end. The first process then exits with the same number after two seconds, or soon after a second signal, and the other one holds the lock until the drive answers. It also keeps the output open that it inherited: a caller that captures the output, with `$(...)` or through a pipe, waits until that process ends, and then gets the same exit code and whatever was printed before. A caller that sends the output to a file or a terminal goes on at once.
 
 ## Lanes
 
@@ -388,7 +388,7 @@ Every shell selects the root again. What happens to a routed value that is alrea
 
 A script in an agent shell that wants another TMPDIR sets it inside the shell that uses it, because a nested zsh sets it again.
 
-A policy key that the calling shell uses as a variable itself gets its value back at the end, unless `env.private.zsh` changed it. DEV_EXTERNAL and STORAGE_CONF_VERSION are the exceptions.
+A policy key that the calling shell uses as a variable itself gets its value back at the end, unless `env.private.zsh` changed it. DEV_EXTERNAL and STORAGE_CONF_VERSION are the exceptions. A key or layout variable that the calling shell has made read-only keeps its value, DEV_EXTERNAL included. The routing still follows the policy, and `env.private.zsh` then sees the value of the shell.
 
 ### What it writes
 
