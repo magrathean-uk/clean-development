@@ -146,13 +146,13 @@ The new folder holds `MANIFEST.txt`. Lines that begin with `# ` explain it; the 
 
 Each line is synced to the drive. A `move` line without its `moved` line means that the run was stopped or could not tell the outcome: look in both places. The path of the manifest is printed on stderr before the first move, also when the run is stopped later.
 
-Linked worktrees move with `git worktree move`, so Git still knows them. In the place of a declared folder apply leaves an empty folder with the same permissions, so that the project's link keeps working. To restore an item:
+Linked worktrees move with `git worktree move`, so Git still knows them. In the place of a declared folder apply leaves an empty folder with the same permissions, so that the project's link keeps working. When that fails, the folder has still moved and `failed` names the path. To restore an item:
 
 | Kind | Command |
 | --- | --- |
 | a | `git -C "<Trash path>" worktree move "<Trash path>" "<original path>"` |
 | b | `mv "<Trash path>" "<original path>"` |
-| c | `rmdir "<original path>"`, then `mv "<Trash path>" "<original path>"` |
+| c | `rmdir "<original path>"` if a folder is there, then `mv "<Trash path>" "<original path>"`. When `rmdir` refuses, the folder is in use again and has to be moved aside first. |
 
 A worktree that a release before 2.0 moved may have lost its registration. The command can then fail; add the worktree again with `git worktree add` for its branch.
 
@@ -597,7 +597,7 @@ What could not be judged is a note, and the last line then says `partial inspect
 
 ### README files
 
-`layout --write-readmes` writes a README.md into each root with entries: a table of its folders and the DEV_RULE lines as numbered rules. Each root is handled by itself. It refreshes a README that it generated and nobody edited, keeps its permissions, and leaves every other file alone.
+`layout --write-readmes` writes a README.md into each root with entries: a table of the folders of both roots and the DEV_RULE lines as numbered rules. A folder that both roots declare has one row if its class is the same, otherwise one row for each drive. Each root is handled by itself. It refreshes a README that it generated and nobody edited, keeps its permissions, and leaves every other file alone.
 
 | Exit code | Meaning |
 | --- | --- |
