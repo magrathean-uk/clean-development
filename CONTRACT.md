@@ -233,7 +233,7 @@ A file that was changed after the install is treated like this by a rollback or 
 
 | File | Treatment |
 | --- | --- |
-| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was customised, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number with more than 15 digits, or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
+| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was customised, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number that would not keep its value (more than 15 digits, too large, too close to zero, or a negative zero), or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
 | `storage.conf` | Stays as it is and is listed in `preserved`. |
 | Every other file | A conflict: it stays as it is. So does a file whose folder has become unsafe or whose backup is missing or damaged. |
 
@@ -445,7 +445,7 @@ The entry is a SessionStart hook with the matchers startup, resume, clear, compa
 
 The hook reads no stdin and writes nothing. It prints one line of JSON: hookSpecificOutput with hookEventName `SessionStart` and the context in additionalContext. It always exits 0. The target is one second: a second process gathers the context, and the hook waits at most 800 milliseconds for it. `stop`, `session-end` and unknown events exit 0 silently, and so does the shim when its release or the command is missing.
 
-A merge into a settings file changes only the entries of this tool. A SessionStart entry that already runs the current command stays exactly as it is, with a matcher or timeout that the user chose. Old Stop and SessionEnd entries of this tool are removed. A merge into Codex's hooks.json is refused when that removal would part one of the user's hooks from its stored trust or preferences, or give it those of another, and when config.toml cannot be read exactly although hooks.json would change.
+A merge into a settings file changes only the entries of this tool. It is refused when the file holds a number that would change when it is written again, because it is too large or too close to zero. A SessionStart entry that already runs the current command stays exactly as it is, with a matcher or timeout that the user chose. Old Stop and SessionEnd entries of this tool are removed. A merge into Codex's hooks.json is refused when that removal would part one of the user's hooks from its stored trust or preferences, or give it those of another, and when config.toml cannot be read exactly although hooks.json would change.
 
 ## Hook context
 

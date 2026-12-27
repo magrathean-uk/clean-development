@@ -3,6 +3,7 @@
 ## 2026.12.3 - 27 December 2026
 
 - Node.js 22.0 or later is required, up from 20.12, because Node.js 20 gets no security fixes any more. The installer, the installed command and the hook no longer use an older Node.js.
+- A rollback leaves edited hook settings alone, and reports a conflict, when they hold a number so close to zero that writing the file again would change it, such as `1e-400`. The hook merge refuses such a file as well.
 
 ## 2026.12.2 - 23 December 2026
 

@@ -8,6 +8,7 @@ Other keys/hooks are kept. A change that would part a Codex hook from its stored
 Real writes preserve a private recovery copy and receipt; --dry-run describes the change and --print prints the merged
 file, and neither writes."""
 import argparse
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -189,6 +190,15 @@ def check_positional_state(config, target, moved):
                          + ", ".join(sorted(taken)) + todo)
 
 
+def kept_float(token):
+    """The number that TOKEN stands for. Refuses one so close to zero that it would be written back as another one."""
+    value = float(token)
+    lost = re.search("[1-9]", re.split("[eE]", token)[0]) if value == 0 else abs(value) < sys.float_info.min and Decimal(token) != Decimal(repr(value))
+    if lost:
+        raise ValueError(f"the number {token} is too close to zero and would change when the file is written")
+    return value
+
+
 def rendered(doc, present):
     """The bytes of DOC in the style of the PRESENT text: its byte order mark, indentation and line ends. Characters are
     written as they are; only a lone surrogate, which UTF-8 cannot hold, becomes an escape. A number too large for Python
@@ -224,6 +234,8 @@ def plan(fragment, target):
     doc, changes = merge_document(original, packaged)
     if doc == original:
         return before, before, changes, {}
+    if before is not None:
+        json.loads(body, parse_float=kept_float)
     moved = moved_positions(original, doc)
     if target.name == "hooks.json":
         check_positional_state(target.with_name("config.toml"), target, moved)
