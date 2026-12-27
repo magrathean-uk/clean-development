@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { inside, lstatOrNull, readSmallFile, safeDirectory, sleepMs, strictlyBelow } from "./fsutil.mjs";
+import { inside, lstatOrNull, readFileStart, safeDirectory, sleepMs, strictlyBelow } from "./fsutil.mjs";
 import { homeDir, ignoreMatcher, loadConf } from "./conf.mjs";
 
 // Both lie directly in EXTERNAL_CACHE. The first holds the policy's EXTERNAL_VOLUME_ID in its first line; env.zsh opens the
@@ -69,7 +69,8 @@ export function detect(conf, env = process.env, { probe = true, create = true } 
   } catch (e) { return internal(`${cache} unusable (${e.code || e.message})`); }
   if (compareDevices && cacheStat.dev !== mpStat.dev) return internal(`${cache} is on another volume than ${mp}`);
   if (conf.externalVolumeId) {
-    const file = path.join(cache, VOLUME_ID_FILE), { text, message } = readSmallFile(file);
+    // Only the first line counts, as in env.zsh, whatever follows it. One byte more than the value shows whether it ends there.
+    const file = path.join(cache, VOLUME_ID_FILE), { text, message } = readFileStart(file, conf.externalVolumeId.length + 1);
     if (text?.split("\n", 1)[0] !== conf.externalVolumeId) return internal(`${file} does not match EXTERNAL_VOLUME_ID (${message ?? "different value"})`);
   }
   if (probe) {

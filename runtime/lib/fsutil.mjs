@@ -9,18 +9,21 @@ export function readJsonOrNull(p) { try { return JSON.parse(fs.readFileSync(p, "
 // Reads a small regular file without ever blocking or following a link: lstat first, then a non-blocking no-follow
 // open and a descriptor check, so a FIFO, device, symlink or file of `max` bytes or more is an error, never a hang.
 // Returns { text } or { code, message }.
-export function readSmallFile(file, max = 65536) {
+export const readSmallFile = (file, max = 65536) => readRegularFile(file, max, false);
+// The same for the first `bytes` bytes of a regular file of any size.
+export const readFileStart = (file, bytes) => readRegularFile(file, bytes, true);
+function readRegularFile(file, max, cut) {
   let fd;
   try {
     const st = fs.lstatSync(file);
     if (!st.isFile()) return { code: "ENOTREG", message: "not a regular file" };
-    if (st.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
+    if (!cut && st.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
     const f = fs.fstatSync(fd);
     if (!f.isFile()) return { code: "ENOTREG", message: "not a regular file" };
-    if (f.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
-    const buffer = Buffer.alloc(f.size);
-    return { text: buffer.subarray(0, fs.readSync(fd, buffer, 0, f.size, 0)).toString("utf8") };
+    if (!cut && f.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
+    const buffer = Buffer.alloc(Math.min(f.size, max));
+    return { text: buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8") };
   } catch (e) { return { code: e.code || "EIO", message: e.code === "ENOENT" ? "not found" : `cannot read (${e.code || "error"})` }; }
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* already closed */ } }
 }
@@ -86,7 +89,9 @@ export const inside = (root, item) => item === root || item.startsWith(root === 
 
 // The path without links, in the spelling the volume stores. The missing end of a path is kept, so a missing leaf under
 // a redirected cache is still judged by where it would be, and a link whose target is missing counts as that target.
-export function realPath(item, hops = 40) {
+// One parameter only: callers pass this function to map(), which adds the position in the list as a second argument.
+export const realPath = (item) => resolvePath(item, 40);
+function resolvePath(item, hops) {
   const absolute = path.resolve(item);
   try { return fs.realpathSync.native(absolute); } catch (e) {
     if (e.code !== "ENOENT") throw e;
@@ -94,9 +99,9 @@ export function realPath(item, hops = 40) {
     if (parent === absolute) throw e;
     if (lstatOrNull(absolute)?.isSymbolicLink()) {
       if (hops <= 0) throw Object.assign(new Error(`too many links: ${absolute}`), { code: "ELOOP" });
-      return realPath(path.resolve(realPath(parent, hops - 1), fs.readlinkSync(absolute)), hops - 1);
+      return resolvePath(path.resolve(resolvePath(parent, hops - 1), fs.readlinkSync(absolute)), hops - 1);
     }
-    return path.join(realPath(parent, hops), path.basename(absolute));
+    return path.join(resolvePath(parent, hops), path.basename(absolute));
   }
 }
 

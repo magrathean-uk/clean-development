@@ -3,6 +3,8 @@
 ## 2026.12.3 - 27 December 2026
 
 - Node.js 22.0 or later is required, up from 20.12, because Node.js 20 gets no security fixes any more. The installer, the installed command and the hook no longer use an older Node.js.
+- `.clean-development-volume` may have any size, for the command as for the shell. The command refused a file of 64 KiB or more, although its first line was right.
+- `clean-development cleanup` no longer stops with `too many links` when the internal cache root is a link whose target is missing.
 
 ## 2026.12.2 - 23 December 2026
 

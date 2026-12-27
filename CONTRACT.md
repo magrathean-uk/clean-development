@@ -299,7 +299,7 @@ Each row lists all fields of that object. A question mark means that the field i
 1. The policy is valid.
 2. The volume is mounted: the mount point lies on another device than its parent folder, and `EXTERNAL_CACHE` on the device of the mount point.
 3. `EXTERNAL_CACHE` is an existing, writable folder, with no link between the mount point and it.
-4. When `EXTERNAL_VOLUME_ID` is set, the first line of the regular file `.clean-development-volume` in `EXTERNAL_CACHE` is exactly that value. Without the key, the name of the volume is the only check.
+4. When `EXTERNAL_VOLUME_ID` is set, the first line of the regular file `.clean-development-volume` in `EXTERNAL_CACHE` is exactly that value. What follows the first line does not count, and the file may have any size. Without the key, the name of the volume is the only check.
 5. The probe file `.clean-development-probe` in `EXTERNAL_CACHE` opens for writing.
 
 `env.zsh` creates the probe file and never changes its content. It does not open the file in inspection mode, in a root shell, or below a shell that already uses the same external cache. The command only opens a probe file that exists. A link or folder in its place counts as not writable. The installer tests with a temporary file of its own and creates a missing `EXTERNAL_CACHE`, unless `EXTERNAL_VOLUME_ID` is set.
