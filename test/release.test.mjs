@@ -98,6 +98,7 @@ test("the release check refuses runtime or installer bytes that differ from the 
     assert.equal(r.status, 1, file);
     assert.equal(r.stderr, `changed since the tag ${tag}, so this needs a new version: ${file}\n`);
   };
+  fs.copyFileSync(path.join(plugin, ".gitignore"), path.join(root, ".gitignore"));
   passes("no Git");
   git("init", "-q"); git("add", "."); git("commit", "-qm", "release");
   const module = path.join(root, "runtime/lib/format.mjs"), original = fs.readFileSync(module);
@@ -117,6 +118,14 @@ test("the release check refuses runtime or installer bytes that differ from the 
     refuses(tag, "runtime/lib/added.mjs"); // the installer would copy it too
     fs.unlinkSync(added);
     mk(path.join(root, "docs/later.md")); passes("a file outside the release");
+    // Git ignores this one, but the installer would copy it. It leaves out .DS_Store, and what lies elsewhere.
+    mk(path.join(root, "runtime/lib/.DS_Store")); mk(path.join(root, "scripts/debug.log")); passes("ignored files that are not released");
+    for (const name of ["runtime/debug.log", "runtime/lib/caf\u00e9 cache.pyc"]) {
+      const extra = mk(path.join(root, name)), r = check();
+      assert.equal(r.status, 1, name);
+      assert.equal(r.stderr, `not in the tag ${tag} and ignored by Git, but the installer would copy it, so remove it: ${name}\n`);
+      fs.unlinkSync(extra);
+    }
     // A committed change counts as well.
     fs.appendFileSync(module, "// later\n"); git("commit", "-qam", "later"); refuses(tag, "runtime/lib/format.mjs");
     fs.writeFileSync(module, original); git("commit", "-qam", "back");

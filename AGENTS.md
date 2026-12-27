@@ -94,7 +94,7 @@ Installation and tests:
 
 ## Versions
 
-An installed release is immutable, and the installer refuses changed bytes under a version that is already installed. Any change to `runtime/`, `installer.mjs` or `install-lock.mjs` after a tag therefore needs a new version, however small it is. `npm run check` compares these files with the tag of the current version, if that tag exists.
+An installed release is immutable, and the installer refuses changed bytes under a version that is already installed. Any change to `runtime/`, `installer.mjs` or `install-lock.mjs` after a tag therefore needs a new version, however small it is. `npm run check` compares these files with the tag of the current version, if that tag exists. Files that Git ignores count too, because the installer copies them.
 
 The version is recorded in:
 
