@@ -258,7 +258,7 @@ You can set or change `DEV_EXTERNAL` later. New worktrees and jobs then go to th
 
 `layout --check` reports unknown entries, Git repositories outside `DEV_REPO_DIRS`, folders over 500 MiB where `DEV_SIZE_DIRS` limits them, worktrees and jobs without a change for more than 14 days, and README files that differ from the layout. It exits 1 when it finds something. What it could not judge is a note, for example while the drive is away.
 
-`layout --write-readmes` writes the README.md of each root. It leaves a README alone that you wrote or edited, that is a link or that it cannot read, and exits 1 to tell you. Move such a file aside first if you want it replaced. Exit 2 means that writing failed.
+`layout --write-readmes` writes the README.md of each root. A folder that has another class on each drive gets a row for each. It leaves a README alone that you wrote or edited, that is a link or that it cannot read, and exits 1 to tell you. Move such a file aside first if you want it replaced. Exit 2 means that writing failed.
 
 `DEV_IGNORE` and `DEV_EXTERNAL_IGNORE` hide names from the layout check and from cleanup. They take names, not paths, and both apply at every depth of both roots, in any letter case. Write `private`, not `records/private`.
 
@@ -302,7 +302,7 @@ Only one cleanup or full report runs at a time on a Mac. Another one exits 75 an
 Items go to a new folder in the Trash of their own drive. Its file `MANIFEST.txt` holds the original path of each item and the commands to restore it, and its path is printed before the first move. If a run was stopped, a `move` line without a `moved` line tells you which item to look for in both places.
 
 - A job: `mv "<Trash path>" "<original path>"`.
-- A declared folder: an empty folder is in the old place, so that the project's link keeps working. Run `rmdir "<original path>"` first, then `mv` as for a job.
+- A declared folder: normally an empty folder is in the old place, so that the project's link keeps working. Remove it with `rmdir "<original path>"`, then use `mv` as for a job. If nothing is there, use `mv` at once. If `rmdir` refuses, the project has used the folder again: move that one aside first, or `mv` would put the old folder inside it.
 - A worktree: `git -C "<Trash path>" worktree move "<Trash path>" "<original path>"`, then `git -C "<original path>" status`. If a release before 2.0 moved it, Git may not know it any more; add it again with `git worktree add` for its branch.
 
 Space returns when you empty the Trash.

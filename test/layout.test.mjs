@@ -338,6 +338,19 @@ test("generated README lists both roots with class, purpose and drive, then the 
   assert.equal(fs.existsSync(path.join(s.root, "elsewhere.md")), false);
 });
 
+test("a generated README gives each drive its own class of a folder that both declare", () => {
+  const s = layoutSim({ extra: 'DEV_LAYOUT="notes keep DEV_NOTES Durable notes"\nDEV_EXTERNAL_LAYOUT="notes scratch Copies of notes"' });
+  for (const root of [path.join(s.home, "dev"), path.join(s.vol, "dev")]) fs.mkdirSync(path.join(root, "notes"));
+  assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);
+  const rows = (root, name) => fs.readFileSync(path.join(root, "dev/README.md"), "utf8").split("\n").filter((line) => line.startsWith(`| \`${name}/\``));
+  const internal = "| `notes/` | keep | Durable notes | internal |", external = "| `notes/` | scratch | Copies of notes | External |";
+  assert.deepEqual(rows(s.home, "notes"), [internal, external]);
+  assert.deepEqual(rows(s.vol, "notes"), [external, internal], "own drive first");
+  // The control: the same class on both drives needs one row.
+  assert.deepEqual(rows(s.home, "records"), ["| `records/` | keep | Paperwork per project | internal and External |"]);
+  assert.equal(result(check(s), 0).findings.length, 0);
+});
+
 test("a hand-authored README stays as it is and does not stop the other root", () => {
   const s = layoutSim();
   assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);

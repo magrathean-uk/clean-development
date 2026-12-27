@@ -8,6 +8,8 @@
 - `install.sh --config` keeps a `storage.conf` that appears while it runs. Before, the packaged one could replace it.
 - A rollback leaves a hook entry that you have changed, or that is there twice, and reports a conflict. Before, only a changed command counted.
 - A rollback keeps the hook script while any Claude Code or Codex settings file still calls it, also one that the install did not change or that spells the path with `\/`.
+- The generated README files have a row for each drive when a folder has another class on the external drive. Before, each file showed its own class for both. Run `clean-development layout --write-readmes` again if you have such a folder.
+- The restore instructions for a declared folder now also fit when no empty folder is in the old place, or when the folder is in use again.
 
 ## 2026.12.2 - 23 December 2026
 

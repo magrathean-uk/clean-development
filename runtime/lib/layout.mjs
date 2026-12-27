@@ -113,11 +113,16 @@ const cell = (text) => String(text).replace(/[\\<|]|&(?=#?[A-Za-z0-9]+;)/g, "\\$
 
 function readmeBody(conf, roots, self) {
   const other = roots.find((r) => r !== self);
-  const otherNames = new Set(other.entries.map((e) => e.name)), selfNames = new Set(self.entries.map((e) => e.name));
-  const both = `${roots[0].label} and ${roots[1].label}`;
+  const elsewhere = new Map(other.entries.map((e) => [e.name, e])), selfNames = new Set(self.entries.map((e) => e.name));
+  const both = `${roots[0].label} and ${roots[1].label}`, row = (e, drive) => [e.name, e.class, e.purpose, drive];
   const rows = [
-    ...self.entries.map((e) => [e.name, e.class, e.purpose, otherNames.has(e.name) ? both : self.label]),
-    ...other.entries.filter((e) => !selfNames.has(e.name)).map((e) => [e.name, e.class, e.purpose, other.label])
+    // One row for a folder on both drives, but only if its class is the same: "safe to wipe" on one drive may be durable
+    // work on the other.
+    ...self.entries.flatMap((e) => {
+      const twin = elsewhere.get(e.name);
+      return !twin ? [row(e, self.label)] : twin.class === e.class ? [row(e, both)] : [row(e, self.label), row(twin, other.label)];
+    }),
+    ...other.entries.filter((e) => !selfNames.has(e.name)).map((e) => row(e, other.label))
   ];
   const rules = conf.devRule.length ? conf.devRule
     : ["Anything not listed here does not belong; `clean-development layout --check` reports it."];
