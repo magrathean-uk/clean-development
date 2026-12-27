@@ -524,3 +524,18 @@ test("a link whose target is missing counts as that target wherever it stands in
   fs.symlinkSync("loop", path.join(s.root, "loop"));
   for (const item of [path.join(s.root, "loop"), chain(path.join(s.root, "long"), 60)]) assert.throws(() => realPath(item), { code: "ELOOP" });
 });
+
+test("the snapshot that proves a preview read-only misses only the scan lock", () => {
+  const s = setup(), state = path.join(s.home, "dev/machine/state/clean-development"), log = mk(path.join(state, "hook.log"), "one\n");
+  mk(path.join(state, "installations/1/receipt.json"), "{}");
+  const before = snapshot(s.root), same = () => assert.deepEqual(snapshot(s.root), before);
+  mk(path.join(state, "scan.lock"), "{}"); same();
+  fs.unlinkSync(path.join(state, "scan.lock")); same();
+  // Everything else counts: another file, a changed one, a removed one, and one with the name of the lock elsewhere.
+  for (const change of [() => mk(path.join(state, "new")), () => fs.writeFileSync(log, "two\n"), () => fs.unlinkSync(path.join(state, "installations/1/receipt.json")),
+    () => mk(path.join(s.home, "scan.lock"))]) {
+    const earlier = snapshot(s.root);
+    change();
+    assert.notDeepEqual(snapshot(s.root), earlier, String(change));
+  }
+});

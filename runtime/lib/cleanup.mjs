@@ -49,19 +49,21 @@ export function plainDirectory(item) {
 
 // Checks made at selection and again immediately before each move: protection, ignored names, linked worktrees inside, and
 // the fingerprint. Returns { kept }, { skipped } or { fingerprint }, the first two with the reason as text. budget: limits
-// for walk(). A folder over one of them is skipped, with `over` ("time" or "entries").
+// for walk(), and `limit`, the time by which a complete answer must be there; without it the deadline is that time. A folder
+// over one of them is skipped, with `over` ("time" or "entries").
 export function protection(item, { keep, ignored, kind, budget = {} }) {
   const started = performance.now();
   if (keep.some((dir) => overlaps(dir, item)) || markedKeep(item)) return { kept: `${KEEP_MARKER} or keep folder` };
   // Work in a worktree also shows in the files Git keeps for it elsewhere.
   const activity = kind === "a" ? gitActivity(item) : 0;
   if (activity > (budget.newerThan ?? Infinity)) return { skipped: RECENT };
+  const end = budget.limit ?? budget.deadline ?? Infinity;
+  const late = () => ({ over: "time", skipped: `not measured within ${seconds(end - started)}; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit` });
   let found;
   try { found = walk(item, { marker: KEEP_MARKER, ignored, worktrees: kind === "a" ? "below" : "all", ...budget }); }
   catch (e) {
     if (!(e instanceof BudgetError)) throw e;
-    return { over: e.reason, skipped: e.reason === "entries" ? `more than ${budget.maxEntries} entries; CLEAN_DEV_CLEANUP_MAX_ENTRIES raises this limit`
-      : `not measured within ${seconds(budget.deadline - started)}; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit` };
+    return e.reason === "entries" ? { over: "entries", skipped: `more than ${budget.maxEntries} entries; CLEAN_DEV_CLEANUP_MAX_ENTRIES raises this limit` } : late();
   }
   const { marked, ignored: name, worktree, recent, ...fingerprint } = found;
   if (marked) return { kept: `contains ${KEEP_MARKER}` };
@@ -70,6 +72,8 @@ export function protection(item, { keep, ignored, kind, budget = {} }) {
   if (pattern) return { skipped: pattern.includes("*") ? `contains a name that the ignore pattern ${pattern} matches` : "contains an ignored name" };
   if (worktree) return { skipped: worktree === item ? "is a linked Git worktree" : `contains the linked Git worktree ${path.relative(item, worktree)}` };
   if (recent) return { skipped: RECENT };
+  // walk() reads the clock at every 16th entry, so a folder with few entries can end late without a word.
+  if (performance.now() > end) return late();
   return { fingerprint: { ...fingerprint, newest: Math.max(fingerprint.newest, activity) } };
 }
 
@@ -136,11 +140,14 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
       if (!plainDirectory(item)) return false;
       // This shell's own folders, and whatever holds the folder it works in.
       if (own.some((p) => overlaps(p, item)) || (here !== null && inside(item, here))) { skip(item, "in use by this shell"); return false; }
-      const budget = { maxEntries: maxEntries(env), newerThan: now - DAY, deadline: performance.now() + share };
+      const began = performance.now();
+      // What a short first look has read to the end is as good as a long one's, if it kept to the full limit.
+      const budget = { maxEntries: maxEntries(env), newerThan: now - DAY, deadline: began + share, limit: began + candidateBudgetMs(env) };
       const checked = protection(item, { keep, ignored, kind, budget });
       if (checked.over) {
         if (performance.now() > deadline) { skip(item, "not finished when the time ran out"); throw new Incomplete(); }
-        if (checked.over === "time" && share < candidateBudgetMs(env)) return true;
+        // A second look must not let in what has already taken longer than the full limit.
+        if (checked.over === "time" && performance.now() <= budget.limit) return true;
         leaveOut(item, checked.skipped);
       } else if (checked.kept) note(`kept: ${item} (${checked.kept})`);
       else if (checked.skipped) skip(item, checked.skipped);

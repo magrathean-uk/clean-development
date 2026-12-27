@@ -12,6 +12,7 @@
 - The restore instructions for a declared folder now also fit when no empty folder is in the old place, or when the folder is in use again.
 - `.clean-development-volume` may have any size, for the command as for the shell. The command refused a file of 64 KiB or more, although its first line was right.
 - `clean-development cleanup` no longer stops with `too many links` when the internal cache root is a link whose target is missing.
+- The time limit for one folder in `clean-development cleanup` now also holds for a folder with few entries that is slow to read. Such a folder could be offered although it had taken longer than the limit.
 
 ## 2026.12.2 - 23 December 2026
 

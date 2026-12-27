@@ -49,18 +49,8 @@ export function doneJob(s, name, job = "done", work = s.work) {
   return p;
 }
 export const paths = (result, kind) => result.items.filter((r) => !kind || r.kind === kind).map((r) => r.path);
-export function snapshot(root) {
-  const entries = [];
-  function visit(p) {
-    if (p.endsWith(path.join("state", "clean-development"))) return;
-    const s = fs.lstatSync(p);
-    entries.push([path.relative(root, p), s.mode, s.size, s.mtimeMs, s.ctimeMs,
-      s.isSymbolicLink() ? fs.readlinkSync(p) : s.isFile() ? fs.readFileSync(p).toString("base64") : null]);
-    if (s.isDirectory()) for (const name of fs.readdirSync(p).sort()) visit(path.join(p, name));
-  }
-  visit(root);
-  return entries;
-}
+// The one snapshot of the suite: everything but the scan lock counts, the rest of the state folder included.
+export { snapshot } from "../helpers.mjs";
 
 export function git(s, dir, ...args) {
   const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: {

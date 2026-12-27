@@ -322,8 +322,10 @@ test("a layout export disappears when its declaration is removed and the file is
 // ---- work that was moved, and changes during a run ----
 
 test("a redirected internal work root is not exported, selected or cleaned", () => {
-  // No DEV_EXTERNAL, drive absent: ~/dev/work is a symlink into an archive.
+  // No DEV_EXTERNAL, drive absent: ~/dev/work is a symlink into an archive. Its job is finished and its repository is there,
+  // so only the link keeps it off the list.
   const s = sim({ mounted: false });
+  fs.mkdirSync(path.join(s.home, "dev", "source", "old"), { recursive: true });
   const work = path.join(s.home, "dev", "work"), archive = path.join(s.root, "archive");
   doneJob(archive, "old", "finished");
   fs.symlinkSync(archive, work);
@@ -334,6 +336,10 @@ test("a redirected internal work root is not exported, selected or cleaned", () 
   assert.equal(runtimeWork(s), null);
   const later = { now: Date.now() + 40 * DAY };
   assert.deepEqual(cleanup(s.env, later).items, []);
+  // The control: the same job in a real folder is offered.
+  fs.unlinkSync(work); fs.renameSync(archive, work);
+  assert.equal(runtimeWork(s), work);
+  assert.deepEqual(cleanup(s.env, later).items.map((i) => i.path), [path.join(work, "jobs", "old", "finished")]);
   // A real ~/dev/work is the work root. ~/dev/machine no longer is, but work that was started there is still found.
   const plain = sim({ mounted: false }), earlier = doneJob(path.join(plain.home, "dev", "machine"), "old", "finished");
   fs.mkdirSync(path.join(plain.home, "dev", "source", "old"), { recursive: true });
