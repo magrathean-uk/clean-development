@@ -1,4 +1,4 @@
-// Human-facing values only. Machine records retain their original precision.
+// Display values and shell commands. Machine records retain their original precision.
 export const UNAVAILABLE = "Unavailable";
 
 export function formatBytes(bytes) {
@@ -34,3 +34,6 @@ export function formatRows(rows, { width } = {}) {
 export const visible = (text) => String(text).replace(
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]|\\(?=u[0-9a-f]{4})/g,
   (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+// One literal shell word, even when empty.
+export const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
