@@ -3,6 +3,8 @@
 ## 2026.12.3 - 27 December 2026
 
 - Node.js 22.0 or later is required, up from 20.12, because Node.js 20 gets no security fixes any more. The installer, the installed command and the hook no longer use an older Node.js.
+- The report counts a hard-linked file once in a cache folder that holds a storage root, and once in all old agent folders together. The search for old agent folders stops when its time is up.
+- The layout check measures a folder once when several `DEV_SIZE_DIRS` entries name it, so that the others get their share of the scan.
 
 ## 2026.12.2 - 23 December 2026
 

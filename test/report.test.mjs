@@ -283,6 +283,26 @@ test("a known cache that holds a storage root is measured without it", () => {
   assert.ok(reportText(result).includes(`(${path.join(s.home, ".cache")}, without ${root})`));
 });
 
+test("a hard-linked file counts once in one measurement and again in every other row", () => {
+  const s = sim({ mounted: false }), cache = path.join(s.home, ".cache"), root = path.join(cache, "clean-development"), size = 262144;
+  const file = mk(path.join(cache, "a/file"), "x".repeat(size));
+  for (const copy of [path.join(cache, "b/file"), path.join(s.home, ".npm/file")]) {
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.linkSync(file, copy);
+  }
+  fs.mkdirSync(root, { recursive: true });
+  const measure = () => report(s.env).caches;
+  const [whole] = measure();
+  // With the storage root inside, the same folder takes several walks.
+  fs.writeFileSync(s.config, fs.readFileSync(s.config, "utf8").replace(/^INTERNAL_ROOT=.*$/m, "INTERNAL_ROOT=$HOME/.cache/clean-development"));
+  const [split, npm] = measure();
+  assert.deepEqual([whole.without, split.without], [undefined, [root]]);
+  assert.deepEqual([whole.bytes, split.bytes, npm.bytes], [2 * size, 2 * size, size]);
+  assert.equal(split.allocated, whole.allocated - fs.lstatSync(root).blocks * 512);
+  assert.ok(split.allocated >= size && split.allocated < 2 * size, String(split.allocated));
+  assert.ok(npm.allocated >= size, String(npm.allocated));
+});
+
 test("every cache that env.zsh routes has its default location in the list", () => {
   const shell = fs.readFileSync(path.join(plugin, "machine/env.zsh"), "utf8");
   const routes = [...shell.matchAll(/^\s*__cd_route (\w+) "([^"]+)"/gm)].map((m) => ({ name: m[1], place: m[2] }));
@@ -313,6 +333,58 @@ test("report counts the folders of agent sessions that have been unchanged for t
   t.mock.restoreAll();
   assert.equal(report(s.env).sessions.count, 0);
   assert.doesNotMatch(reportText(report(s.env)), /old agent folders/);
+});
+
+test("a file that old agent folders share counts once, and never for a folder that is left out", (t) => {
+  const s = sim({ mounted: false }), size = 262144, folder = (key) => path.join(s.int, "scratch", key);
+  const file = mk(path.join(folder("c-aaaaaaaaaaaa"), "a"), "x".repeat(size));
+  for (const key of ["c-bbbbbbbbbbbb", "c-cccccccccccc"]) {
+    fs.mkdirSync(folder(key));
+    fs.linkSync(file, path.join(folder(key), "a"));
+  }
+  const now = Date.now() + 20 * 86400000, recent = mk(path.join(folder("c-aaaaaaaaaaaa"), "z"), "1");
+  fs.utimesSync(recent, now / 1000, now / 1000 - 86400);
+  t.mock.method(Date, "now", () => now);
+  // The recent folder is read first, and its shared file before the entry that shows that it is in use.
+  const openDir = fs.opendirSync, readDir = fs.readdirSync;
+  t.mock.method(fs, "opendirSync", (item) => {
+    const entries = readDir(item, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)), dir = openDir(item);
+    return { readSync: () => entries.shift() ?? null, closeSync: () => dir.closeSync() };
+  });
+  const { sessions } = report(s.env);
+  assert.deepEqual([sessions.count, sessions.bytes, sessions.error], [2, 2 * size, undefined]);
+  assert.ok(sessions.allocated >= size && sessions.allocated < 2 * size, String(sessions.allocated));
+});
+
+test("the search for old agent folders stops at its deadline", (t) => {
+  const s = sim({ mounted: false }), scratch = path.join(s.int, "scratch"), builds = path.join(s.int, "builds");
+  mk(path.join(scratch, "c-0123456789ab/file"), "12345");
+  for (let i = 0; i < 20; i++) mk(path.join(builds, `c-0123456789${i + 10}`, "file"), "1");
+  const now = Date.now() + 20 * 86400000, error = "incomplete: report time budget reached";
+  t.mock.method(Date, "now", () => now);
+  let clock = 0;
+  const reads = [], opened = [], openDir = fs.opendirSync, readDir = fs.readdirSync;
+  t.mock.method(performance, "now", () => clock);
+  // The clock stands still except while the builds folder is listed: there each entry takes a second.
+  t.mock.method(fs, "opendirSync", (item, ...args) => {
+    opened.push(item);
+    const dir = openDir(item, ...args);
+    if (item !== builds) return dir;
+    const listing = reads.push(0) - 1;
+    return { readSync: () => { clock += 1000; reads[listing]++; return dir.readSync(); }, closeSync: () => dir.closeSync() };
+  });
+  t.mock.method(fs, "readdirSync", (item, ...args) => { opened.push(item); return readDir(item, ...args); });
+  const run = (seconds) => report({ ...s.env, CLEAN_DEV_REPORT_BUDGET_S: seconds }).sessions;
+  // Three measurements share the time, because there is no cache outside the roots, so this one has 4 of 12 seconds.
+  const partial = run("12");
+  assert.deepEqual([partial.count, partial.bytes, partial.error, reads[0]], [1, 5, error, 4]);
+  assert.ok(partial.allocated > 0 && partial.oldest !== null);
+  opened.length = 0;
+  assert.deepEqual(run("0"), { count: 0, bytes: 0, allocated: 0, oldest: null, error });
+  assert.deepEqual(opened.filter((item) => item.startsWith(s.int)), []);
+  // With enough time the same folders are all counted.
+  const full = run("1000");
+  assert.deepEqual([full.count, full.bytes, full.error], [21, 25, undefined]);
 });
 
 test("report skips vanished entries and counts unreadable ones, while a plain walk stays strict", (t) => {

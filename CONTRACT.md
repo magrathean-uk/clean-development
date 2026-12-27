@@ -73,7 +73,7 @@ The report asks for access rights and writes nothing except the scan lock.
 
 ### Measurements
 
-- `bytes` is the sum of the file lengths and `allocated` the space on the drive, with a hard-linked file counted once. APFS clones count in full. Text output shows `allocated`.
+- `bytes` is the sum of the file lengths and `allocated` the space on the drive, with a hard-linked file counted once in each row. APFS clones count in full. Text output shows `allocated`.
 - All measurements share the time budget `CLEAN_DEV_REPORT_BUDGET_S`. Caches outside the roots come first, then old agent folders, the internal root and the external root. Each may use an equal share of the time that is left.
 - When the time runs out, `error` is `incomplete: report time budget reached`. The size is then a lower bound without `newest`, or `bytes` is null when nothing was counted.
 - Entries that access rules hide give `incomplete: <N> entries could not be read`, and the size is a lower bound. Entries that vanish during the walk are ignored.

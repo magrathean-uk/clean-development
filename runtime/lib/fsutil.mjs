@@ -105,14 +105,16 @@ export class BudgetError extends Error {
   constructor(reason, partial = null) { super(`over budget: ${reason}`); this.reason = reason; this.partial = partial; }
 }
 
-function directoryNames(item, deadline) {
+// The entries of a directory, read one by one. Throws BudgetError at the deadline, and then does not even open it.
+export function directoryEntries(item, deadline) {
+  if (performance.now() >= deadline) throw new BudgetError("time");
   const dir = fs.opendirSync(item);
-  const names = [];
+  const entries = [];
   try {
     while (performance.now() < deadline) {
       const entry = dir.readSync();
-      if (entry === null) return names;
-      names.push(entry.name);
+      if (entry === null) return entries;
+      entries.push(entry);
     }
     throw new BudgetError("time");
   } finally { dir.closeSync(); }
@@ -130,13 +132,13 @@ function linkedWorktreeFile(p) {
 //   ignored     name predicate: matching entries below item are not read; `ignored` is the first such name, or null.
 //   worktrees   "all" or "below" (not item itself): return `worktree`, the folder of the first linked worktree, or null.
 //   newerThan   stop at the first entry changed after this time and add `recent: true`; the totals are then partial.
+//   linked      the hard-linked files counted so far, with the has and add of a Set. Walks that share one count such a file once.
 //   maxEntries, deadline, boundDirectoryReads   limits; passing one throws BudgetError with the totals so far.
 //   lenient     skip entries below item that have vanished or stopped being folders, and count those that access rules
 //               forbid reading in `unreadable`. Every other error, and any error on item itself, still throws.
 export function walk(item, { marker, ignored, worktrees, newerThan = Infinity, maxEntries = Infinity, deadline = Infinity,
-  boundDirectoryReads = false, lenient = false } = {}) {
+  boundDirectoryReads = false, lenient = false, linked = new Set() } = {}) {
   let bytes = 0, allocated = 0, count = 0, newest = 0, marked = false, hidden = null, worktree = null, unreadable = 0, recent = false;
-  const linked = new Set();
   const over = (reason) => new BudgetError(reason, { bytes, allocated, count, newest });
   function tolerate(p, e) {
     if (!lenient || p === item || !["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(e.code)) throw e;
@@ -162,7 +164,7 @@ export function walk(item, { marker, ignored, worktrees, newerThan = Infinity, m
     if (stat.isDirectory()) {
       // Close the directory before descending so deep trees don't consume one descriptor per level.
       let names;
-      try { names = boundDirectoryReads ? directoryNames(p, deadline) : fs.readdirSync(p).sort(); }
+      try { names = boundDirectoryReads ? directoryEntries(p, deadline).map((entry) => entry.name) : fs.readdirSync(p).sort(); }
       catch (e) { if (e instanceof BudgetError) throw over(e.reason); tolerate(p, e); return; }
       for (const entry of names) {
         if (ignored?.(entry)) { hidden ??= entry; continue; }

@@ -313,14 +313,15 @@ export function checkLayout(env = process.env, { cheap = false, now = Date.now()
   if (cheap) return settled();
   if (mac && c.conf.devSizeDirs.length) {
     const budget = { left: sizeBudget };
-    const dirs = c.conf.devSizeDirs.flatMap((pattern) => {
+    // Entries can name the same folder. It is measured once, or it would use up the budget of the others.
+    const dirs = new Set(c.conf.devSizeDirs.flatMap((pattern) => {
       const matches = expand(mac.path, pattern, anyIgnored, names);
       if (!matches.length) {
         result.notes.push(pattern.split("/").some(anyIgnored) ? "a DEV_SIZE_DIRS entry names an ignored folder, which is never measured"
           : `DEV_SIZE_DIRS entry ${pattern} matches no folder below ${mac.path}; nothing measured`);
       }
       return matches;
-    });
+    }));
     for (const dir of dirs) {
       for (const name of names(dir)) {
         const p = path.join(dir, name), st = lstat(p);
