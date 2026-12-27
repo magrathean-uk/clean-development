@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { homeDir } from "./conf.mjs";
 import { readSmallFile } from "./fsutil.mjs";
-import { visible } from "./format.mjs";
+import { quote, visible } from "./format.mjs";
 import { CONFIG, UNPRINTABLE, interpretConfig, quotedName } from "./project.mjs";
 
 const HOSTS = ["linux", "windows", "mac"];
@@ -68,8 +68,7 @@ function prefixProblem(p) {
   return (p.match(/\{cmd\}/g) ?? []).length === (p.match(/(?<!\S)\{cmd\}(?!\S)/g) ?? []).length ? null : "{cmd} must be a word of its own";
 }
 
-const shellWord = (s) => (/^[A-Za-z0-9._@%+=:,\/-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
-const quoted = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+const shellWord = (s) => (/^[A-Za-z0-9._@%+=:,\/-]+$/.test(s) ? s : quote(s));
 // Names a runner may read as its own subcommand rather than a project; a checkout called one of these is renamed.
 const RESERVED = new Set(["clean", "du", "box", "port", "help"]);
 
@@ -87,7 +86,7 @@ export function projectName(project) {
 // folder in Bash, and `a; b` would run b there when the cd fails. Where the runners file names no usable runner for a
 // linux or windows lane, command is null: the command was meant for another machine, so no line runs it on this one.
 export function laneCommands(lane, project, runners, unusable = []) {
-  const cd = `cd ${shellWord(project)} && `, name = projectName(project), cmd = quoted(lane.cmd);
+  const cd = `cd ${shellWord(project)} && `, name = projectName(project), cmd = quote(lane.cmd);
   const lines = (runners[lane.host] ?? []).map((prefix) => {
     const filled = prefix.replace(/\{(project|cmd)\}/g, (_, k) => (k === "project" ? name : cmd));
     return `${cd}${prefix.includes("{cmd}") ? filled : `${filled} ${cmd}`}`;

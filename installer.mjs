@@ -15,12 +15,12 @@ const [
   { appendLog, lstatOrNull, readJsonOrNull, safeDirectory, syncDirectory, writeFileAtomic },
   { detect, ensureLayout, layout },
   { DIGEST_ALGORITHM, IGNORED_RELEASE_NAME, treeDigest },
-  { cliLauncherText, hookShimText }
-] = await Promise.all(["conf", "fsutil", "storage", "release", "launch"].map((name) => import(`${lib}/${name}.mjs`)));
+  { cliLauncherText, hookShimText },
+  { quote }
+] = await Promise.all(["conf", "fsutil", "storage", "release", "launch", "format"].map((name) => import(`${lib}/${name}.mjs`)));
 export { treeDigest };
 
 const hash = (b) => createHash("sha256").update(b).digest("hex");
-const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 const SELF = fileURLToPath(import.meta.url);
 const nodePath = (env) => (path.isAbsolute(env.CLEAN_DEV_NODE || "") ? env.CLEAN_DEV_NODE : process.execPath);
 // The command for a message, complete, so that it can be pasted from any folder.

@@ -7,7 +7,7 @@ import { CLAIMED_ELSEWHERE, OTHER_PROJECT, OUTSIDE_CACHE, claimsUncertain, decla
 import { BudgetError, inside, realPath, walk } from "./fsutil.mjs";
 import { context } from "./storage.mjs";
 import { KEEP_MARKER, ignoreMatcher, keepFolders, markedKeep } from "./layout.mjs";
-import { formatBytes, formatRows, visible } from "./format.mjs";
+import { formatBytes, formatRows, quote, visible } from "./format.mjs";
 
 const DAY = 86400000;
 const listId = (items) => createHash("sha256")
@@ -260,8 +260,6 @@ export function cleanup(env = process.env, { project, now = Date.now(), budgetMs
   // An incomplete run has no id, so it can never be applied; what it measured is only for information.
   return incomplete ? { ...result, items: [], id: null, incomplete: true, measured: items } : result;
 }
-
-const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
 export function cleanupText(result, { project, width } = {}) {
   // Sizes are the space on the drive. A reason holds paths, which cleanup() has already made visible.
