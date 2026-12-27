@@ -3,6 +3,7 @@
 ## 2026.12.3 - 27 December 2026
 
 - Node.js 22.0 or later is required, up from 20.12, because Node.js 20 gets no security fixes any more. The installer, the installed command and the hook no longer use an older Node.js.
+- The time limit for one folder in `clean-development cleanup` now also holds for a folder with few entries that is slow to read. Such a folder could be offered although it had taken longer than the limit.
 
 ## 2026.12.2 - 23 December 2026
 
