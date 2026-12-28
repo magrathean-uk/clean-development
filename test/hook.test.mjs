@@ -204,3 +204,21 @@ test("nothing is kept between context lines: a changed policy and a missing driv
   fs.appendFileSync(s.config, "INTERNAL_ROOT=relative\n");
   assert.match(line(), /mode=internal;.*; storage\.conf is invalid, external storage disabled: run clean-development report --check$/);
 });
+
+test("nothing is kept between context lines: a changed declared folder and project file count at once", async () => {
+  const { contextText } = await import("../runtime/lib/hook.mjs");
+  const s = layoutSim({ mounted: false }), line = () => contextText(s.env, () => 500 * 1024 ** 3, s.cwd);
+  const records = path.join(s.home, "dev", "records"), [first, second] = ["first", "second"].map((name) => path.join(s.root, name));
+  mk(path.join(first, "file")); mk(path.join(second, "file"));
+  fs.rmSync(records, { recursive: true }); fs.symlinkSync(first, records);
+  // Old is a compatibility link only while the declared folder leads to the same place. The other finding is the README.
+  fs.symlinkSync(first, path.join(s.home, "dev", "Old"));
+  assert.match(line(), /; layout: 1 finding, run clean-development layout --check$/);
+  fs.unlinkSync(records); fs.symlinkSync(second, records);
+  assert.match(line(), /; layout: 2 findings, run clean-development layout --check$/);
+  const lanes = (value) => mk(path.join(s.cwd, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: value }));
+  lanes({ test: { host: "linux", cmd: "npm test" } });
+  assert.match(line(), /; lanes: linux 1, windows 0, mac 0$/);
+  lanes({ test: { host: "linux", cmd: "npm test" }, check: { host: "linux", cmd: "npm run check" } });
+  assert.match(line(), /; lanes: linux 2, windows 0, mac 0$/);
+});
