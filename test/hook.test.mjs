@@ -21,7 +21,7 @@ function installed(s, command) {
   script(path.join(runtimeRoot(s.env), VERSION, "bin", "cd-hook"), "#!/bin/sh\nexit 0\n");
   script(path.join(machineDir(s.env), "bin", "clean-development"), command);
   const shim = script(hookShimPath(s.env), hookShimText(s.env));
-  return (event, harness) => spawnSync("/bin/sh", [shim, event, harness], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000 });
+  return (event, harness) => spawnSync("/bin/sh", [shim, event, harness], { cwd: s.cwd, env: s.env, encoding: "utf8", timeout: 15000 });
 }
 
 test("SessionStart supplies one context line for each harness and routing mode without writing", () => {
@@ -144,7 +144,7 @@ test("the release's own launcher returns silently for Stop and SessionEnd", () =
 // become much slower still does.
 test("the installed hook answers in good time: shim, launcher and command", () => {
   const s = sim(), run = installed(s, cliLauncherText(process.execPath, runtime)), times = [];
-  mk(path.join(s.root, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { test: { host: "linux", cmd: "npm test" } } }));
+  mk(path.join(s.cwd, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { test: { host: "linux", cmd: "npm test" } } }));
   for (let i = 0; i < 5; i++) {
     const began = performance.now();
     assert.match(context(run("session-start", "claude")), /mode=external.*; lanes: linux 1, windows 0, mac 0$/);
@@ -158,9 +158,9 @@ test("low internal space adds no cleanup offer, in either mode", async () => {
   const { contextText } = await import("../runtime/lib/hook.mjs");
   const s = sim({ mounted: true }); fs.appendFileSync(s.config, "INTERNAL_MIN_FREE_GB=100\n");
   const GB = 1024 ** 3;
-  const text = (internalGB) => contextText(s.env, (p) => (p.startsWith(s.home) ? internalGB : 500) * GB);
+  const text = (internalGB) => contextText(s.env, (p) => (p.startsWith(s.home) ? internalGB : 500) * GB, s.cwd);
   assert.match(text(20), /mode=external.*free=500 GiB$/);
-  assert.match(contextText(s.env, () => null), /free=Unavailable$/);
+  assert.match(contextText(s.env, () => null, s.cwd), /free=Unavailable$/);
   assert.doesNotMatch(text(20), /cleanup available/);
   assert.doesNotMatch(text(300), /cleanup available/);
 });

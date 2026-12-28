@@ -73,7 +73,7 @@ The report asks for access rights and writes nothing except the scan lock.
 
 ### Measurements
 
-- `bytes` is the sum of the file lengths and `allocated` the space on the drive, with a hard-linked file counted once. APFS clones count in full. Text output shows `allocated`.
+- `bytes` is the sum of the file lengths and `allocated` the space on the drive, with a hard-linked file counted once in each row. APFS clones count in full. Text output shows `allocated`.
 - All measurements share the time budget `CLEAN_DEV_REPORT_BUDGET_S`. Caches outside the roots come first, then old agent folders, the internal root and the external root. Each may use an equal share of the time that is left.
 - When the time runs out, `error` is `incomplete: report time budget reached`. The size is then a lower bound without `newest`, or `bytes` is null when nothing was counted.
 - Entries that access rules hide give `incomplete: <N> entries could not be read`, and the size is a lower bound. Entries that vanish during the walk are ignored.
@@ -146,13 +146,13 @@ The new folder holds `MANIFEST.txt`. Lines that begin with `# ` explain it; the 
 
 Each line is synced to the drive. A `move` line without its `moved` line means that the run was stopped or could not tell the outcome: look in both places. The path of the manifest is printed on stderr before the first move, also when the run is stopped later.
 
-Linked worktrees move with `git worktree move`, so Git still knows them. In the place of a declared folder apply leaves an empty folder with the same permissions, so that the project's link keeps working. To restore an item:
+Linked worktrees move with `git worktree move`, so Git still knows them. In the place of a declared folder apply leaves an empty folder with the same permissions, so that the project's link keeps working. When the empty folder cannot be created, the folder has still moved and `failed` names the path. Something that a build has put there in the meantime stays, without a row in `failed`. To restore an item:
 
 | Kind | Command |
 | --- | --- |
 | a | `git -C "<Trash path>" worktree move "<Trash path>" "<original path>"` |
 | b | `mv "<Trash path>" "<original path>"` |
-| c | `rmdir "<original path>"`, then `mv "<Trash path>" "<original path>"` |
+| c | `rmdir "<original path>"` if a folder is there, then `mv "<Trash path>" "<original path>"`. When `rmdir` refuses, the folder is in use again and has to be moved aside first. |
 
 A worktree that a release before 2.0 moved may have lost its registration. The command can then fail; add the worktree again with `git worktree add` for its branch.
 
@@ -162,7 +162,7 @@ One gap remains. A file, a keep marker or an ignored name that is written after 
 
 Cleanup and full reports hold one lock for the whole machine as long as they run: a kernel lock on `~/dev/machine/state/clean-development/scan.lock`, taken with `/usr/bin/lockf`. The tool needs a `lockf` that accepts a file descriptor. When another run holds the lock, the command exits 75 at once and names that process if it can. When the lock cannot be taken at all, it exits 2. It never runs unlocked. The text in the file only serves that message; the kernel lock is the only proof.
 
-On macOS both commands run themselves once under `/usr/sbin/taskpolicy -b`, when it is there. The first process passes on output, exit code, SIGINT, SIGTERM and SIGHUP. When a signal ends the run, it exits with 128 plus the signal number. A working process that waits for a drive that has stopped answering cannot end. The first process then exits with the same number after two seconds, or soon after a second signal, and the other one holds the lock until the drive answers.
+On macOS both commands run themselves once under `/usr/sbin/taskpolicy -b`, when it is there. The first process passes on output, exit code, SIGINT, SIGTERM and SIGHUP. When a signal ends the run, it exits with 128 plus the signal number. A working process that waits for a drive that has stopped answering cannot end. The first process then exits with the same number after two seconds, or soon after a second signal, and the other one holds the lock until the drive answers. It also keeps the output open that it inherited: a caller that captures the output, with `$(...)` or through a pipe, waits until that process ends, and then gets the same exit code and whatever was printed before. A caller that sends the output to a file or a terminal goes on at once.
 
 ## Lanes
 
@@ -213,7 +213,7 @@ usage: install.sh [--dry-run] [--config [--replace-config]] [--harness claude|co
 | Flag | Effect |
 | --- | --- |
 | `--dry-run` | Checks everything and prints the plan. It writes nothing and also works while an earlier transaction is unfinished. |
-| `--config` | Also installs `env.zsh`, and `storage.conf` when there is none. |
+| `--config` | Also installs `env.zsh`, and `storage.conf` when there is none. One that appears while the installer runs stays and applies, and a note says so. |
 | `--replace-config` | With `--config`: replaces an existing `storage.conf`. |
 | `--harness` | Installs the hook only for the named harness and creates its settings folder when it is missing. It may be given twice. Without it, a harness gets the hook when its settings folder exists. |
 | `--record-dir` | Folder for the rollback record, relative to the working directory if it is not absolute. |
@@ -233,11 +233,11 @@ A file that was changed after the install is treated like this by a rollback or 
 
 | File | Treatment |
 | --- | --- |
-| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was customised, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number with more than 15 digits, or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
+| Hook settings | Only the entry that the install added is removed. It is a conflict when that entry was changed in any way or is there twice, when an older entry of this tool was there before the install, when the file is not valid JSON or holds a number that would not keep its value (more than 15 digits, too large, too close to zero, or a negative zero), or when a Codex hook would change its position while `config.toml` exists, because Codex stores approvals by position. |
 | `storage.conf` | Stays as it is and is listed in `preserved`. |
 | Every other file | A conflict: it stays as it is. So does a file whose folder has become unsafe or whose backup is missing or damaged. |
 
-The other files are restored. While there are conflicts, the status is `recovery-required` and the exit code 1. The hook shim stays while a settings file in conflict, or the one in `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, still calls it. After a rollback a note names the keys of `storage.conf` that the older release refuses.
+The other files are restored. While there are conflicts, the status is `recovery-required` and the exit code 1. The hook shim stays, and a note names the reason, while a settings file of Claude Code or Codex still calls it or cannot be read. That covers the default files and those in `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, whether or not the install changed them. After a rollback a note names the keys of `storage.conf` that the older release refuses.
 
 ## Exit codes
 
@@ -299,7 +299,7 @@ Each row lists all fields of that object. A question mark means that the field i
 1. The policy is valid.
 2. The volume is mounted: the mount point lies on another device than its parent folder, and `EXTERNAL_CACHE` on the device of the mount point.
 3. `EXTERNAL_CACHE` is an existing, writable folder, with no link between the mount point and it.
-4. When `EXTERNAL_VOLUME_ID` is set, the first line of the regular file `.clean-development-volume` in `EXTERNAL_CACHE` is exactly that value. Without the key, the name of the volume is the only check.
+4. When `EXTERNAL_VOLUME_ID` is set, the first line of the regular file `.clean-development-volume` in `EXTERNAL_CACHE` is exactly that value. What follows the first line does not count, and the file may have any size. Without the key, the name of the volume is the only check.
 5. The probe file `.clean-development-probe` in `EXTERNAL_CACHE` opens for writing.
 
 `env.zsh` creates the probe file and never changes its content. It does not open the file in inspection mode, in a root shell, or below a shell that already uses the same external cache. The command only opens a probe file that exists. A link or folder in its place counts as not writable. The installer tests with a temporary file of its own and creates a missing `EXTERNAL_CACHE`, unless `EXTERNAL_VOLUME_ID` is set.
@@ -388,7 +388,7 @@ Every shell selects the root again. What happens to a routed value that is alrea
 
 A script in an agent shell that wants another TMPDIR sets it inside the shell that uses it, because a nested zsh sets it again.
 
-A policy key that the calling shell uses as a variable itself gets its value back at the end, unless `env.private.zsh` changed it. DEV_EXTERNAL and STORAGE_CONF_VERSION are the exceptions.
+A policy key that the calling shell uses as a variable itself gets its value back at the end, unless `env.private.zsh` changed it. DEV_EXTERNAL and STORAGE_CONF_VERSION are the exceptions. A key or layout variable that the calling shell has made read-only, or an integer, keeps its value, DEV_EXTERNAL included, and is not exported. The routing still follows the policy, and `env.private.zsh` then sees the value of the shell.
 
 ### What it writes
 
@@ -445,7 +445,7 @@ The entry is a SessionStart hook with the matchers startup, resume, clear, compa
 
 The hook reads no stdin and writes nothing. It prints one line of JSON: hookSpecificOutput with hookEventName `SessionStart` and the context in additionalContext. It always exits 0. The target is one second: a second process gathers the context, and the hook waits at most 800 milliseconds for it. `stop`, `session-end` and unknown events exit 0 silently, and so does the shim when its release or the command is missing.
 
-A merge into a settings file changes only the entries of this tool. A SessionStart entry that already runs the current command stays exactly as it is, with a matcher or timeout that the user chose. Old Stop and SessionEnd entries of this tool are removed. A merge into Codex's hooks.json is refused when that removal would part one of the user's hooks from its stored trust or preferences, or give it those of another, and when config.toml cannot be read exactly although hooks.json would change.
+A merge into a settings file changes only the entries of this tool. It is refused when the file holds a number that would change when it is written again, because it is too large or too close to zero. A SessionStart entry that already runs the current command stays exactly as it is, with a matcher or timeout that the user chose. Old Stop and SessionEnd entries of this tool are removed. A merge into Codex's hooks.json is refused when that removal would part one of the user's hooks from its stored trust or preferences, or give it those of another, and when config.toml cannot be read exactly although hooks.json would change.
 
 ## Hook context
 
@@ -597,7 +597,7 @@ What could not be judged is a note, and the last line then says `partial inspect
 
 ### README files
 
-`layout --write-readmes` writes a README.md into each root with entries: a table of its folders and the DEV_RULE lines as numbered rules. Each root is handled by itself. It refreshes a README that it generated and nobody edited, keeps its permissions, and leaves every other file alone.
+`layout --write-readmes` writes a README.md into each root with entries: a table of the folders of both roots and the DEV_RULE lines as numbered rules. A folder that both roots declare has one row if its class is the same, otherwise one row for each drive. Each root is handled by itself. It refreshes a README that it generated and nobody edited, keeps its permissions, and leaves every other file alone.
 
 | Exit code | Meaning |
 | --- | --- |

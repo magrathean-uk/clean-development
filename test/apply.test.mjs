@@ -114,7 +114,7 @@ test("apply CLI moves two volumes separately, skips rows, records manifests and 
     assert.ok(text.includes(`manifest: ${item.manifest}\n`));
   }
   assert.match(text, /move the folder from Trash back to its original path/);
-  assert.match(text, /an empty folder is in the old place\. Remove it before you restore/);
+  assert.match(text, /look at the original path first\. If an empty folder is there, remove it with rmdir\./);
   assert.match(text, /Space returns when the Trash is emptied/);
   const empty = JSON.parse(cli(s, ["cleanup", "--project", project, "--json"]).stdout);
   const before = snapshot(s.root);
@@ -412,6 +412,35 @@ test("a project can build again through its link after its declared folder was m
   assert.deepEqual(partial.moved.map((item) => item.path), [target]);
   assert.deepEqual(partial.failed, [{ path: target, error: "moved, but no empty folder could be put in its place: EACCES" }]);
   assert.equal(records(partial.moved[0].manifest).at(-1)[0], "moved");
+});
+
+test("the restore instructions fit whether the original path holds an empty folder, nothing or new work", (t) => {
+  for (const state of ["empty", "missing", "in use"]) {
+    const s = setup(), now = future(), target = folder(path.join(s.ext, "builds", "owned")), mkdir = fs.mkdirSync;
+    const project = claim(s, "owner", { buildDirs: [target] }), { id } = cleanup(s.env, { project, now });
+    if (state === "missing") t.mock.method(fs, "mkdirSync", (p, ...rest) => {
+      if (p === target) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return mkdir(p, ...rest);
+    });
+    const result = apply(s, { project, now, id });
+    t.mock.restoreAll();
+    assert.equal(result.failed.length, state === "missing" ? 1 : 0);
+    if (state === "in use") mk(path.join(target, "new"));
+    const [item] = result.moved, manifest = fs.readFileSync(item.manifest, "utf8"), text = applyText(result);
+    // Neither text may claim that something is in the old place, because that depends.
+    for (const said of [manifest, text]) assert.doesNotMatch(said, /has an empty folder|an empty folder is in the old place/, state);
+    assert.match(manifest, /^# To restore b or c: mv "<this folder>\/<name>" "<original path>"$/m);
+    assert.match(manifest, /^# Before that, look at the original path of c\. .*rmdir "<original path>"\. If nothing is there, go on with mv\. If rmdir refuses, .* move it aside first\.$/m);
+    // The steps of the manifest, as a person would run them.
+    const run = (command, ...args) => spawnSync(command, args, { env: s.env, encoding: "utf8" }).status;
+    if (fs.existsSync(target) && run("rmdir", target) !== 0) {
+      assert.equal(state, "in use");
+      assert.equal(run("mv", target, `${target}-aside`), 0);
+    }
+    assert.equal(run("mv", item.destination, item.path), 0);
+    assert.equal(fs.readFileSync(path.join(target, "nested", "file"), "utf8"), "12345", state);
+    assert.equal(fs.existsSync(`${target}-aside/new`), state === "in use");
+  }
 });
 
 test("an item stays when the Trash is on another device or the drive goes away during apply", (t) => {

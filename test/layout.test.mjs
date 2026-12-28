@@ -201,6 +201,18 @@ test("the size check reads whole folders and notes what it could not read", () =
   assert.deepEqual(kinds(r), [`oversize ${record}`]);
 });
 
+test("a folder that several size entries name is measured once", () => {
+  for (const entries of ["records/app records/*", "records/* records/app", "records/app records/app records/zen"]) {
+    const s = layoutSim(), records = path.join(s.home, "dev/records");
+    fs.writeFileSync(s.config, fs.readFileSync(s.config, "utf8").replace(/^DEV_SIZE_DIRS=.*$/m, `DEV_SIZE_DIRS="${entries}"`));
+    const large = ["app", "zen"].map((name) => mk(path.join(records, name, "large"), ""));
+    for (const file of large) fs.truncateSync(file, 501 * 1024 * 1024);
+    // One entry of the budget for each folder.
+    const found = checkLayout(s.env, { limits: { sizeBudget: 2 } }).findings.filter((f) => f.kind === "oversize");
+    assert.deepEqual(found.map((f) => f.path).sort(), large, entries);
+  }
+});
+
 test("a cut, unreadable or missing root or work folder makes the inspection partial", () => {
   const { s, task } = inspected();
   const dev = path.join(s.home, "dev"), jobs = path.dirname(path.dirname(task));
@@ -324,6 +336,19 @@ test("generated README lists both roots with class, purpose and drive, then the 
   const linked = cli(s, ["layout", "--write-readmes"]);
   assert.equal(linked.status, 1); assert.match(linked.stdout, /home\/dev\/README\.md is a link and was left alone/);
   assert.equal(fs.existsSync(path.join(s.root, "elsewhere.md")), false);
+});
+
+test("a generated README gives each drive its own class of a folder that both declare", () => {
+  const s = layoutSim({ extra: 'DEV_LAYOUT="notes keep DEV_NOTES Durable notes"\nDEV_EXTERNAL_LAYOUT="notes scratch Copies of notes"' });
+  for (const root of [path.join(s.home, "dev"), path.join(s.vol, "dev")]) fs.mkdirSync(path.join(root, "notes"));
+  assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);
+  const rows = (root, name) => fs.readFileSync(path.join(root, "dev/README.md"), "utf8").split("\n").filter((line) => line.startsWith(`| \`${name}/\``));
+  const internal = "| `notes/` | keep | Durable notes | internal |", external = "| `notes/` | scratch | Copies of notes | External |";
+  assert.deepEqual(rows(s.home, "notes"), [internal, external]);
+  assert.deepEqual(rows(s.vol, "notes"), [external, internal], "own drive first");
+  // The control: the same class on both drives needs one row.
+  assert.deepEqual(rows(s.home, "records"), ["| `records/` | keep | Paperwork per project | internal and External |"]);
+  assert.equal(result(check(s), 0).findings.length, 0);
 });
 
 test("a hand-authored README stays as it is and does not stop the other root", () => {

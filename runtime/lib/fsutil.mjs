@@ -9,18 +9,21 @@ export function readJsonOrNull(p) { try { return JSON.parse(fs.readFileSync(p, "
 // Reads a small regular file without ever blocking or following a link: lstat first, then a non-blocking no-follow
 // open and a descriptor check, so a FIFO, device, symlink or file of `max` bytes or more is an error, never a hang.
 // Returns { text } or { code, message }.
-export function readSmallFile(file, max = 65536) {
+export const readSmallFile = (file, max = 65536) => readRegularFile(file, max, false);
+// The same for the first `bytes` bytes of a regular file of any size.
+export const readFileStart = (file, bytes) => readRegularFile(file, bytes, true);
+function readRegularFile(file, max, cut) {
   let fd;
   try {
     const st = fs.lstatSync(file);
     if (!st.isFile()) return { code: "ENOTREG", message: "not a regular file" };
-    if (st.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
+    if (!cut && st.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
     const f = fs.fstatSync(fd);
     if (!f.isFile()) return { code: "ENOTREG", message: "not a regular file" };
-    if (f.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
-    const buffer = Buffer.alloc(f.size);
-    return { text: buffer.subarray(0, fs.readSync(fd, buffer, 0, f.size, 0)).toString("utf8") };
+    if (!cut && f.size >= max) return { code: "E2BIG", message: `larger than ${max / 1024} KiB` };
+    const buffer = Buffer.alloc(Math.min(f.size, max));
+    return { text: buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8") };
   } catch (e) { return { code: e.code || "EIO", message: e.code === "ENOENT" ? "not found" : `cannot read (${e.code || "error"})` }; }
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* already closed */ } }
 }
@@ -86,7 +89,9 @@ export const inside = (root, item) => item === root || item.startsWith(root === 
 
 // The path without links, in the spelling the volume stores. The missing end of a path is kept, so a missing leaf under
 // a redirected cache is still judged by where it would be, and a link whose target is missing counts as that target.
-export function realPath(item, hops = 40) {
+// One parameter only: callers pass this function to map(), which adds the position in the list as a second argument.
+export const realPath = (item) => resolvePath(item, 40);
+function resolvePath(item, hops) {
   const absolute = path.resolve(item);
   try { return fs.realpathSync.native(absolute); } catch (e) {
     if (e.code !== "ENOENT") throw e;
@@ -94,9 +99,9 @@ export function realPath(item, hops = 40) {
     if (parent === absolute) throw e;
     if (lstatOrNull(absolute)?.isSymbolicLink()) {
       if (hops <= 0) throw Object.assign(new Error(`too many links: ${absolute}`), { code: "ELOOP" });
-      return realPath(path.resolve(realPath(parent, hops - 1), fs.readlinkSync(absolute)), hops - 1);
+      return resolvePath(path.resolve(resolvePath(parent, hops - 1), fs.readlinkSync(absolute)), hops - 1);
     }
-    return path.join(realPath(parent, hops), path.basename(absolute));
+    return path.join(resolvePath(parent, hops), path.basename(absolute));
   }
 }
 
@@ -105,14 +110,16 @@ export class BudgetError extends Error {
   constructor(reason, partial = null) { super(`over budget: ${reason}`); this.reason = reason; this.partial = partial; }
 }
 
-function directoryNames(item, deadline) {
+// The entries of a directory, read one by one. Throws BudgetError at the deadline, and then does not even open it.
+export function directoryEntries(item, deadline) {
+  if (performance.now() >= deadline) throw new BudgetError("time");
   const dir = fs.opendirSync(item);
-  const names = [];
+  const entries = [];
   try {
     while (performance.now() < deadline) {
       const entry = dir.readSync();
-      if (entry === null) return names;
-      names.push(entry.name);
+      if (entry === null) return entries;
+      entries.push(entry);
     }
     throw new BudgetError("time");
   } finally { dir.closeSync(); }
@@ -130,13 +137,13 @@ function linkedWorktreeFile(p) {
 //   ignored     name predicate: matching entries below item are not read; `ignored` is the first such name, or null.
 //   worktrees   "all" or "below" (not item itself): return `worktree`, the folder of the first linked worktree, or null.
 //   newerThan   stop at the first entry changed after this time and add `recent: true`; the totals are then partial.
+//   linked      the hard-linked files counted so far, with the has and add of a Set. Walks that share one count such a file once.
 //   maxEntries, deadline, boundDirectoryReads   limits; passing one throws BudgetError with the totals so far.
 //   lenient     skip entries below item that have vanished or stopped being folders, and count those that access rules
 //               forbid reading in `unreadable`. Every other error, and any error on item itself, still throws.
 export function walk(item, { marker, ignored, worktrees, newerThan = Infinity, maxEntries = Infinity, deadline = Infinity,
-  boundDirectoryReads = false, lenient = false } = {}) {
+  boundDirectoryReads = false, lenient = false, linked = new Set() } = {}) {
   let bytes = 0, allocated = 0, count = 0, newest = 0, marked = false, hidden = null, worktree = null, unreadable = 0, recent = false;
-  const linked = new Set();
   const over = (reason) => new BudgetError(reason, { bytes, allocated, count, newest });
   function tolerate(p, e) {
     if (!lenient || p === item || !["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(e.code)) throw e;
@@ -162,7 +169,7 @@ export function walk(item, { marker, ignored, worktrees, newerThan = Infinity, m
     if (stat.isDirectory()) {
       // Close the directory before descending so deep trees don't consume one descriptor per level.
       let names;
-      try { names = boundDirectoryReads ? directoryNames(p, deadline) : fs.readdirSync(p).sort(); }
+      try { names = boundDirectoryReads ? directoryEntries(p, deadline).map((entry) => entry.name) : fs.readdirSync(p).sort(); }
       catch (e) { if (e instanceof BudgetError) throw over(e.reason); tolerate(p, e); return; }
       for (const entry of names) {
         if (ignored?.(entry)) { hidden ??= entry; continue; }

@@ -8,15 +8,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import nodeCrypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
-import { NO_MAINTENANCE, cli, mk, runtime, sim } from "./helpers.mjs";
+import { cli, mk, runtime, sim } from "./helpers.mjs";
+import { declare, folder, future, git, paths, repository } from "./support/cleanup-fixtures.mjs";
 import { cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
 import { applyCleanup } from "../runtime/lib/apply.mjs";
 import { BudgetError, walk } from "../runtime/lib/fsutil.mjs";
 import { stateDir } from "../runtime/lib/conf.mjs";
 
-const DAY = 86400000;
 const LOCKF = "/usr/bin/lockf";
-const future = () => Date.now() + 40 * DAY;
 const darwin = process.platform === "darwin" && fs.existsSync(LOCKF) ? {} : { skip: "needs macOS lockf" };
 const BUSY = /^clean-development: busy: .*scan\.lock\n$/;
 const lockFile = (s) => path.join(stateDir(s.env), "scan.lock");
@@ -48,7 +47,6 @@ if (process.env.TEST_SLOW_MS && (!process.env.TEST_CHILD_ONLY || process.env.CLE
   s.env.NODE_OPTIONS = `--import=${pathToFileURL(loader).href}`;
   return s;
 }
-function folder(p) { mk(path.join(p, "nested", "file"), "12345"); return p; }
 // One item that every run offers: a finished job of a known repository.
 function finishedJob(s) {
   fs.mkdirSync(path.join(s.home, "dev", "source", "app"), { recursive: true });
@@ -56,35 +54,8 @@ function finishedJob(s) {
   mk(path.join(job, ".done"));
   return job;
 }
-const paths = (result, kind) => result.items.filter((r) => !kind || r.kind === kind).map((r) => r.path);
-function declare(project, config) {
-  let index = 0;
-  for (const key of ["buildDirs", "depDirs"]) {
-    if (!config[key]) continue;
-    config[key] = config[key].map((target) => {
-      if (!path.isAbsolute(target)) return target;
-      const name = `claim-${index++}`;
-      fs.symlinkSync(target, path.join(project, name));
-      return name;
-    });
-  }
-  mk(path.join(project, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, ...config }));
-}
-function git(s, dir, ...args) {
-  const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, ...args], { encoding: "utf8", env: {
-    ...s.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" } });
-  assert.equal(run.status, 0, run.stderr);
-  return run.stdout.trim();
-}
 function repo(s, name, dir = "source") {
-  const p = path.join(s.home, "dev", dir, name);
-  fs.mkdirSync(p, { recursive: true });
-  git(s, p, "init", "-q", "-b", "main");
-  mk(path.join(p, "tracked"), "original");
-  git(s, p, "add", "tracked");
-  git(s, p, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
-  return p;
+  return repository(s, path.join(s.home, "dev", dir, name));
 }
 function worktree(s, repoDir, group, name) {
   const p = path.join(s.work, "worktrees", group, name);
@@ -309,7 +280,7 @@ test("a worktree belongs to a project only by git common dir, not by folder name
   const betaBuild = folder(path.join(s.ext, "builds", "beta-claimed"));
   declare(a, { buildDirs: [alphaBuild] });
   declare(b, { buildDirs: [betaBuild] });
-  const stray = folder(path.join(s.ext, "builds", "stray"));
+  folder(path.join(s.ext, "builds", "stray"));
   const whole = cleanup(s.env, { now });
   for (const p of [alphaTree, misfiled, betaTree, betaJob]) assert.ok(paths(whole).includes(p), p);
   const scoped = cleanup(s.env, { project: a, now });
@@ -458,7 +429,7 @@ test("a worktree whose HEAD advanced after the preview is not moved", () => {
   const tree = worktree(s, a, "alpha", "one");
   const list = cleanup(s.env, { project: a, now });
   assert.deepEqual(paths(list), [tree]);
-  git(s, tree, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "unmerged");
+  git(s, tree, "commit", "-q", "--allow-empty", "-m", "unmerged");
   const result = applyCleanup(s.env, { id: list.id, project: a, now });
   assert.equal(result.status, 3);
   assert.ok(fs.existsSync(tree));

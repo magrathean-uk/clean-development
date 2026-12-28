@@ -3,6 +3,19 @@
 ## 2026.12.3 - 27 December 2026
 
 - Node.js 22.0 or later is required, up from 20.12, because Node.js 20 gets no security fixes any more. The installer, the installed command and the hook no longer use an older Node.js.
+- The report counts a hard-linked file once in a cache folder that holds a storage root, and once in all old agent folders together. The search for old agent folders stops when its time is up.
+- The layout check measures a folder once when several `DEV_SIZE_DIRS` entries name it, so that the others get their share of the scan.
+- `install.sh --config` keeps a `storage.conf` that appears while it runs. Before, the packaged one could replace it.
+- A rollback leaves a hook entry that you have changed, or that is there twice, and reports a conflict. Before, only a changed command counted.
+- A rollback keeps the hook script while any Claude Code or Codex settings file still calls it, also one that the install did not change or that spells the path with `\/`.
+- The generated README files have a row for each drive when a folder has another class on the external drive. Before, each file showed its own class for both. Run `clean-development layout --write-readmes` again if you have such a folder.
+- The restore instructions for a declared folder now also fit when no empty folder is in the old place, or when the folder is in use again.
+- `.clean-development-volume` may have any size, for the command as for the shell. The command refused a file of 64 KiB or more, although its first line was right.
+- `clean-development cleanup` no longer stops with `too many links` when the internal cache root is a link whose target is missing.
+- The time limit for one folder in `clean-development cleanup` now also holds for a folder with few entries that is slow to read. Such a folder could be offered although it had taken longer than the limit.
+- `env.zsh` no longer stops, or ends the shell, when the shell has made a variable with the name of a policy key or layout folder read-only. The routing follows the policy all the same.
+- The installer reads the receipts of earlier installs once before it takes its lock, not twice, and once more under the lock.
+- A rollback leaves edited hook settings alone, and reports a conflict, when they hold a number so close to zero that writing the file again would change it, such as `1e-400`. The hook merge refuses such a file as well.
 
 ## 2026.12.2 - 23 December 2026
 

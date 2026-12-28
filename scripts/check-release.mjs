@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "../runtime/lib/conf.mjs";
+import { IGNORED_RELEASE_NAME } from "../runtime/lib/release.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url))), errors = [];
 const text = (p) => fs.readFileSync(path.join(root, p), "utf8");
@@ -40,10 +41,15 @@ const git = (...args) => spawnSync("git", ["--no-optional-locks", "-C", root, ..
 const prefix = git("rev-parse", "--show-prefix");
 if (prefix.status === 0 && !prefix.stdout.trim()) for (const tag of [VERSION, `v${VERSION}`]) {
   if (git("rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`).status !== 0) continue;
-  const changed = git("diff", "--name-only", `refs/tags/${tag}`, "--", ...RELEASED), added = git("ls-files", "--others", "--exclude-standard", "--", ...RELEASED);
-  if (changed.status !== 0 || added.status !== 0) errors.push(`cannot compare with the tag ${tag}: ${(changed.stderr || added.stderr).trim()}`);
-  const files = [...new Set((changed.stdout + added.stdout).split("\n").filter(Boolean))];
+  // Git leaves out what .gitignore names, but the installer copies the folder with everything in it except .DS_Store.
+  const others = (...flags) => git("ls-files", "-z", "--others", ...flags, "--exclude-standard", "--", ...RELEASED);
+  const changed = git("diff", "--name-only", "-z", `refs/tags/${tag}`, "--", ...RELEASED), added = others(), hidden = others("--ignored");
+  const failed = [changed, added, hidden].find((r) => r.status !== 0);
+  if (failed) errors.push(`cannot compare with the tag ${tag}: ${failed.stderr.trim()}`);
+  const names = (...results) => [...new Set(results.flatMap((r) => r.stdout.split("\0")).filter((file) => file && !file.split("/").includes(IGNORED_RELEASE_NAME)))];
+  const files = names(changed, added), ignored = names(hidden);
   if (files.length) errors.push(`changed since the tag ${tag}, so this needs a new version: ${files.join(", ")}`);
+  if (ignored.length) errors.push(`not in the tag ${tag} and ignored by Git, but the installer would copy it, so remove it: ${ignored.join(", ")}`);
 }
 if (errors.length) { console.error(errors.join("\n")); process.exitCode = 1; }
 else console.log(`release ${VERSION}: runtime, environment, manifests, skill, hook fragments and minimum Node.js version agree`);

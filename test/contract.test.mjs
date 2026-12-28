@@ -125,6 +125,8 @@ function jsReads(text) {
   }
   return names;
 }
+// env.zsh keeps the value of a policy key KEY in __cd_c_KEY, because the host can use the ordinary name itself.
+const shellPolicyReads = (text) => shellReads(text).map((name) => name.replace(/^__cd_c_/, ""));
 function policyKeys(files) {
   const shell = files["machine/env.zsh"].match(/case "\$__cd_k" in\s*([\s\S]*?)\)\s*;;/);
   assert.ok(shell, "storage shell key inventory");
@@ -145,7 +147,7 @@ function activePolicyKeys(files, accepted) {
   const shell = files["machine/env.zsh"];
   const start = shell.indexOf("# The runtime computes dependent defaults");
   assert.ok(start >= 0, "storage shell use boundary");
-  const used = new Set(shellReads(shell.slice(start)).filter((name) => accepted.has(name)));
+  const used = new Set(shellPolicyReads(shell.slice(start)).filter((name) => accepted.has(name)));
   const conf = uncomment(files["runtime/lib/conf.mjs"]);
   const runtime = Object.entries(files).filter(([name]) => name.startsWith("runtime/")).map(([, text]) => uncomment(text)).join("\n");
   const properties = new Set(tokens(runtime, /\b(?:conf|\w+\.conf)\s*(?:\.\s*([A-Za-z_][A-Za-z_0-9]*)|\[\s*["']([A-Za-z_][A-Za-z_0-9]*)["']\s*\])/g));
@@ -219,11 +221,13 @@ test("contract user variables and storage settings follow source reads", () => {
 test("contract storage path defaults agree with a fixture shell", () => {
   const s = fixture(), files = packageSources(), shell = files["machine/env.zsh"];
   fs.unlinkSync(s.config);
-  const marker = "\nunset STORAGE_CONF_VERSION", end = shell.lastIndexOf(marker);
+  const marker = "\n__cd_host drop", end = shell.lastIndexOf(marker);
   assert.ok(end >= 0, "shell storage capture point");
   const start = shell.indexOf("# The runtime computes dependent defaults");
-  const names = [...activePolicyKeys(files, policyKeys(files))].filter((name) => shellReads(shell.slice(start)).includes(name));
-  const capture = `\nprintf '%s\\n' ${names.map((name) => `"$${name}"`).join(" ")}\n`;
+  const names = [...activePolicyKeys(files, policyKeys(files))].filter((name) => shellPolicyReads(shell.slice(start)).includes(name));
+  assert.ok(names.includes("LAB_ROOT") && names.includes("DEV_EXTERNAL"), names.join());
+  assert.deepEqual(shellReads(shell).filter((name) => policyKeys(files).has(name)), [], "the ordinary names of the host are never read as policy");
+  const capture = `\nprintf '%s\\n' ${names.map((name) => `"$__cd_c_${name}"`).join(" ")}\n`;
   const file = mk(path.join(s.root, "capture-env.zsh"), shell.slice(0, end) + capture + shell.slice(end));
   const run = spawnSync("/bin/zsh", ["-f", file], {
     cwd: s.root, env: { ...s.env, DEV_ENV_INSPECT_ONLY: "1" }, encoding: "utf8", timeout: 15000
@@ -282,7 +286,7 @@ test("contract CLI usage and option inventory", () => {
   equalSet(flags(cliSource), flags(section(text, "CLI usage")), "contract CLI flags");
   const installerCases = [...installSource.matchAll(/case "(-[^\"]+)":/g)].map((m) => m[1]);
   equalSet(new Set(installerCases), flags(section(text, "Installer usage")), "contract installer flags");
-  const dir = path.join(s.root, "-directory"); fs.mkdirSync(dir);
+  const dir = path.join(s.cwd, "-directory"); fs.mkdirSync(dir);
   assert.equal(cli(s, ["init", "--", "-directory"]).status, 0);
 });
 
@@ -323,7 +327,7 @@ test("contract exit codes and their causes from success, failure and retry fixtu
   fs.writeFileSync(s.config, policy);
   expect(cli(s, ["lanes", "--check"]), 1, "lanes check", /no \.clean-development\.json/);
   expect(cli(s, ["init", "--write"]), 0, "Successful operation");
-  const file = path.join(s.root, ".clean-development.json"), before = fs.readFileSync(file);
+  const file = path.join(s.cwd, ".clean-development.json"), before = fs.readFileSync(file);
   expect(cli(s, ["init", "--write"]), 1, "init kept an existing file", /exists; retaining/);
   assert.deepEqual(fs.readFileSync(file), before);
   fs.writeFileSync(file, "{bad");
@@ -443,13 +447,13 @@ test("contract cleanup JSON includes preview, move, failure and refusal branches
 
 test("contract lanes JSON includes runners, fallbacks and a missing command", () => {
   const s = fixture();
-  mk(path.join(s.root, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: {
+  mk(path.join(s.cwd, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: {
     test: { host: "linux", cmd: "make test" }, build: { host: "windows", cmd: "make" }, ui: { host: "mac", cmd: "make ui", reason: "needs a screen" } } }));
   mk(path.join(s.home, ".config/clean-development/runners.json"), JSON.stringify({ linux: ["one {project} -- {cmd}", "two"], windows: ["no $HOME"] }));
   const result = json(cli(s, ["lanes", "--json"]));
   assert.deepEqual(result.lanes.map((lane) => [lane.runner, lane.command === null, lane.fallbacks.length]), [[true, false, 1], [false, true, 0], [false, false, 0]]);
   const ok = json(cli(s, ["lanes", "--check", "--json"]));
-  fs.unlinkSync(path.join(s.root, ".clean-development.json"));
+  fs.unlinkSync(path.join(s.cwd, ".clean-development.json"));
   const none = json(cli(s, ["lanes", "--check", "--json"]), 1);
   checkShapes({ lanes: [result, json(cli(s, ["lanes", "--json"]))], lane: result.lanes, "lanes-check": [ok, none] });
 });

@@ -51,7 +51,8 @@ const manifestHeader = (now) => [
   "Columns: move, original path, name in this folder, kind, bytes, reason. Written directly before an item is moved.",
   "Columns: moved, name in this folder. Written directly after the move. When this line is missing, check whether the item moved.",
   "Kinds: a = Git worktree, b = completed job, c = folder that a project declares.",
-  'To restore b or c: mv "<this folder>/<name>" "<original path>" (c has an empty folder in the old place; first run rmdir "<original path>")',
+  'To restore b or c: mv "<this folder>/<name>" "<original path>"',
+  'Before that, look at the original path of c. Normally an empty folder is there: remove it with rmdir "<original path>". If nothing is there, go on with mv. If rmdir refuses, the folder is in use again: move it aside first.',
   'To restore a: git -C "<this folder>/<name>" worktree move "<this folder>/<name>" "<original path>"'
 ].map((line) => `# ${line}`).join("\n");
 
@@ -226,7 +227,7 @@ export function applyText(result, { skipped = 0, width } = {}) {
     ], { width })),
     ...formatRows(manifests.map((file) => ({ label: "manifest", value: visible(file) })), { width }),
     ...(result.moved.some((item) => item.kind !== "a") ? ["To restore a folder, move the folder from Trash back to its original path."] : []),
-    ...(result.moved.some((item) => item.kind === "c") ? ["Where a project declares the folder, an empty folder is in the old place. Remove it before you restore."] : []),
+    ...(result.moved.some((item) => item.kind === "c") ? ["Where a project declares the folder, look at the original path first. If an empty folder is there, remove it with rmdir. If the folder is in use again, move it aside."] : []),
     ...(result.moved.some((item) => item.kind === "a") ? ['To restore a worktree, run git -C "<Trash path>" worktree move "<Trash path>" "<original path>".'] : []),
     ...(result.moved.length ? ["Space returns when the Trash is emptied."] : []),
     ...result.failed.map((entry) => `error: ${visible(entry.path)} (${visible(entry.error)})`)].join("\n");

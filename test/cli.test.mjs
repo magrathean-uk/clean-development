@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { cli, mk, runtime, sim, snapshot } from "./helpers.mjs";
 import { VERSION, stateDir } from "../runtime/lib/conf.mjs";
@@ -53,20 +53,20 @@ test("invalid kept-command arguments and unknown commands fail without acting", 
 });
 
 test("init previews detected directories, writes only explicitly, and refuses existing settings on retry", () => {
-  const s = sim({ mounted: false }); mk(path.join(s.root, "Package.swift"), "// package");
+  const s = sim({ mounted: false }); mk(path.join(s.cwd, "Package.swift"), "// package");
   const before = snapshot(s.root);
   let r = cli(s, ["init"]); assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout).buildDirs, [".build"]); assert.equal("heavy" in JSON.parse(r.stdout), false);
   assert.deepEqual(snapshot(s.root), before);
-  r = cli(s, ["init", "--write", s.root]); assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(loadProjectConfig(s.root).config.buildDirs, [".build"]);
+  r = cli(s, ["init", "--write", s.cwd]); assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(loadProjectConfig(s.cwd).config.buildDirs, [".build"]);
   const written = snapshot(s.root);
-  r = cli(s, ["init", "--write", s.root]); assert.equal(r.status, 1); assert.match(r.stderr, /exists; retaining/);
+  r = cli(s, ["init", "--write", s.cwd]); assert.equal(r.status, 1); assert.match(r.stderr, /exists; retaining/);
   assert.deepEqual(snapshot(s.root), written);
-  mk(path.join(s.root, ".clean-development.json"), JSON.stringify({ schemaVersion: 1, enabled: false, tools: { swift: true } }));
-  assert.equal(loadProjectConfig(s.root).version, 1);
-  assert.equal(loadProjectConfig(s.root).config.enabled, false);
-  assert.deepEqual(loadProjectConfig(s.root).config.buildDirs, [".build"]);
+  mk(path.join(s.cwd, ".clean-development.json"), JSON.stringify({ schemaVersion: 1, enabled: false, tools: { swift: true } }));
+  assert.equal(loadProjectConfig(s.cwd).version, 1);
+  assert.equal(loadProjectConfig(s.cwd).config.enabled, false);
+  assert.deepEqual(loadProjectConfig(s.cwd).config.buildDirs, [".build"]);
   const v1 = snapshot(s.root);
   assert.equal(cli(s, ["init", "--write"]).status, 1); assert.deepEqual(snapshot(s.root), v1);
 });
@@ -108,7 +108,7 @@ test("init and lanes refuse a folder that does not exist, and init agrees with l
   }
   assert.deepEqual(snapshot(s.root), before);
   // Without DIR both use the repository's top level. A folder below it is used when it is named, with a remark.
-  let r = cli({ ...s, root: sub }, ["init", "--write"]);
+  let r = cli({ ...s, cwd: sub }, ["init", "--write"]);
   assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `wrote ${path.join(repo, ".clean-development.json")}\n`); assert.equal(r.stderr, "");
   r = cli(s, ["init", "--write", sub]);
   assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `wrote ${path.join(sub, ".clean-development.json")}\n`);
@@ -173,5 +173,41 @@ test("a signal ends the command even when the working process does not die", asy
       assert.match(stderr, new RegExp(`process ${pid} still waits for storage and still holds the scan lock`));
       process.kill(pid, 0);
     } finally { if (pid) process.kill(pid, "SIGKILL"); run.kill("SIGKILL"); run.stderr.destroy(); }
+  }
+});
+
+test("a cancelled run whose working process stays blocked ends at once, but a caller that captures its output waits", async () => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // A process that has ended stays in the list as Z until its parent asks for it, and a shell that reads output does not yet.
+  const alive = (pid) => /^[^Z\s]/.test(spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim());
+  const direct = 'status=0; "$1" "$2" report > result || status=$?; echo "$status $(cat result)"';
+  const capture = 'status=0; out=$("$1" "$2" report) || status=$?; echo "$status $out"';
+  for (const script of [direct, capture]) {
+    const s = sim(), started = path.join(s.root, "started"), tool = path.join(s.root, "taskpolicy");
+    // The blocked process has printed something and keeps the output that it inherited open. PPID is the first process.
+    mk(tool, `#!/bin/sh\ntrap '' INT TERM HUP\necho partial\necho "$$ $PPID" > '${started}'\nexec /bin/sleep 60\n`); fs.chmodSync(tool, 0o755);
+    const env = { ...s.env, CLEAN_DEV_TASKPOLICY: tool }; delete env.CLEAN_DEV_BACKGROUND;
+    const shell = spawn("/bin/sh", ["-c", script, "fixture", process.execPath, path.join(runtime, "bin/clean-development.mjs")], { cwd: s.root, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "", worker, relay;
+    shell.stdout.on("data", (data) => { stdout += data; });
+    shell.stderr.on("data", (data) => { stderr += data; });
+    try {
+      for (let i = 0; !relay && i < 500; i++) {
+        await wait(20);
+        try { [worker, relay] = fs.readFileSync(started, "utf8").trim().split(" ").map(Number); } catch { /* not started yet */ }
+      }
+      assert.ok(relay, "the working process started");
+      process.kill(relay, "SIGTERM");
+      for (let i = 0; alive(relay) && i < 500; i++) await wait(20);
+      assert.equal(alive(relay), false, "the first process ends");
+      assert.equal(alive(worker), true, "the working process is still blocked");
+      await wait(300);
+      assert.match(stderr, new RegExp(`^clean-development: process ${worker} still waits for storage and still holds the scan lock`));
+      // With $(...) the shell reads until the last process that holds the output has gone.
+      assert.equal(stdout, script === capture ? "" : "143 partial\n", script);
+      process.kill(worker, "SIGKILL");
+      for (let i = 0; !stdout && i < 500; i++) await wait(20);
+      assert.equal(stdout, "143 partial\n", script);
+    } finally { if (worker && alive(worker)) process.kill(worker, "SIGKILL"); shell.kill("SIGKILL"); shell.stdout.destroy(); shell.stderr.destroy(); }
   }
 });

@@ -5,16 +5,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { NO_MAINTENANCE, cli, mk, sim } from "./helpers.mjs";
-import { afterFirstMove } from "./support/cleanup-fixtures.mjs";
-import { candidateBudgetMs, cleanup, cleanupText } from "../runtime/lib/cleanup.mjs";
+import { cli, mk, sim } from "./helpers.mjs";
+import { afterFirstMove, claim, folder, future, git, paths, repository as repo } from "./support/cleanup-fixtures.mjs";
+import { candidateBudgetMs, cleanup, cleanupText, protection } from "../runtime/lib/cleanup.mjs";
 import { applyCleanup, applyText } from "../runtime/lib/apply.mjs";
 
 // Cleanup passes this process's environment to Git, so it must not name the real home folder.
 process.env.HOME = sim().home;
 
-const future = () => Date.now() + 40 * 86400000;
-const paths = (result) => result.items.map((item) => item.path);
 function setup(policy = "") {
   const s = sim();
   fs.appendFileSync(s.config, `DEV_EXTERNAL=${s.vol}/no-dev-root\n${policy}`);
@@ -22,7 +20,6 @@ function setup(policy = "") {
   for (const dir of [s.work, s.ext, s.int]) fs.mkdirSync(dir, { recursive: true });
   return s;
 }
-function folder(p) { mk(path.join(p, "nested", "file"), "12345"); return p; }
 // Jobs belong to a known repository, so each group gets a folder in ~/dev/source.
 function doneJob(s, ...names) {
   fs.mkdirSync(path.join(s.home, "dev", "source", names[0]), { recursive: true });
@@ -30,32 +27,8 @@ function doneJob(s, ...names) {
   mk(path.join(p, "file")); mk(path.join(p, ".done"), "");
   return p;
 }
-// Declares each target through a link, because a declaration holds only relative paths.
-function declare(s, name, targets, rest = {}) {
-  const project = path.join(s.home, "dev", "source", name);
-  fs.mkdirSync(project, { recursive: true });
-  const buildDirs = targets.map((target, index) => {
-    if (!path.isAbsolute(target)) return target;
-    fs.symlinkSync(target, path.join(project, `claim-${index}`));
-    return `claim-${index}`;
-  });
-  mk(path.join(project, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, ...rest, buildDirs }));
-  return project;
-}
-function git(s, dir, ...args) {
-  const run = spawnSync("git", ["-C", dir, ...NO_MAINTENANCE, "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: {
-    ...s.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" } });
-  assert.equal(run.status, 0, run.stderr);
-  return run.stdout.trim();
-}
-function repo(s, dir = path.join(s.home, "dev", "source", "repo"), branch = "main") {
-  fs.mkdirSync(dir, { recursive: true });
-  git(s, dir, "init", "-q", "-b", branch);
-  mk(path.join(dir, "tracked"), "original");
-  git(s, dir, "add", "tracked");
-  git(s, dir, "commit", "-qm", "fixture");
-  return dir;
+function declare(s, name, buildDirs, rest = {}) {
+  return claim(s, name, { ...rest, buildDirs });
 }
 function worktree(s, primary, name) {
   const p = path.join(s.work, "worktrees", "repo", name);
@@ -281,6 +254,52 @@ test("slow folders neither empty the list nor lose work that fits the run, and e
   has(run(env, 40000), `skipped: ${slow[0]} (not measured within 4 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
   assert.equal(candidateBudgetMs(env), 4000);
   for (const value of [undefined, "", "0", "-1", "soon"]) assert.equal(candidateBudgetMs({ CLEAN_DEV_CLEANUP_ITEM_BUDGET_S: value }), 60000);
+});
+
+test("the limit for one folder holds for a folder with few entries that is slow to list", (t) => {
+  const s = setup(), now = future(), builds = path.join(s.ext, "builds");
+  const [late, quick] = ["late", "quick"].map((name) => folder(path.join(builds, name)));
+  const project = declare(s, "app", [late, quick]), env = { ...s.env, CLEAN_DEV_CLEANUP_ITEM_BUDGET_S: "1" };
+  // The clock stands still, except that listing `late` takes two seconds and listing `quick` almost one.
+  const timed = (fn) => {
+    const { readdirSync } = fs;
+    let clock = 0;
+    t.mock.method(performance, "now", () => clock);
+    t.mock.method(fs, "readdirSync", (p, ...rest) => { clock += { [late]: 2000, [quick]: 900 }[p] ?? 0; return readdirSync(p, ...rest); });
+    try { return fn(); } finally { t.mock.restoreAll(); }
+  };
+  const look = (dir, deadline) => timed(() => protection(dir, { keep: [], ignored: () => null, kind: "c", budget: { deadline } }));
+  assert.deepEqual(look(late, 1000), { over: "time", skipped: "not measured within 1 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit" });
+  assert.equal(look(late, 2000).fingerprint.count, 3);
+  assert.equal(look(quick, 1000).fingerprint.count, 3);
+  const result = timed(() => cleanup(env, { project, now, budgetMs: 40000 }));
+  assert.deepEqual(paths(result), [quick]);
+  has(result, `skipped: ${late} (not measured within 1 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
+  // A first look of 750 ms is shorter than the limit. A folder that took two seconds gets no second look, even if that
+  // would be quick.
+  const { readdirSync } = fs;
+  let clock = 0, looks = 0;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.method(fs, "readdirSync", (p, ...rest) => { if (p === late && ++looks === 1) clock += 2000; return readdirSync(p, ...rest); });
+  const short = cleanup(env, { project, now, budgetMs: 15000 });
+  t.mock.restoreAll();
+  assert.equal(looks, 1);
+  assert.deepEqual(paths(short), [quick]);
+  has(short, `skipped: ${late} (not measured within 1 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit)`);
+  // Over the short first look, but within the limit of 60 seconds.
+  const list = timed(() => cleanup(s.env, { project, now, budgetMs: 25000 }));
+  assert.deepEqual(paths(list), [late, quick]);
+  // The same limit holds for the look before the move.
+  let armed = false;
+  clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.method(fs, "readdirSync", (p, ...rest) => { if (armed && p === late) clock += 61000; return readdirSync(p, ...rest); });
+  const { fsyncSync } = fs;
+  t.mock.method(fs, "fsyncSync", (fd) => { armed = true; return fsyncSync(fd); });
+  const applied = applyCleanup(s.env, { id: list.id, project, now });
+  t.mock.restoreAll();
+  assert.deepEqual(applied.moved.map((item) => item.path), [quick]);
+  assert.deepEqual(applied.failed, [{ path: late, error: "candidate changed: not measured within 60 s; CLEAN_DEV_CLEANUP_ITEM_BUDGET_S raises this limit" }]);
 });
 
 test("a worktree move that Git refuses keeps the worktree and shows Git's reason", (t) => {

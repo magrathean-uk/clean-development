@@ -102,6 +102,14 @@ const drive = [
   ...invalid(/EXTERNAL_VOLUME_ID must be 8 to 64/, "EXTERNAL_VOLUME_ID=", "EXTERNAL_VOLUME_ID=1234567", "EXTERNAL_VOLUME_ID=under_score", 'EXTERNAL_VOLUME_ID="two words"', `EXTERNAL_VOLUME_ID=${"a".repeat(65)}`),
   { name: "the volume file holds the value", arrange: withId((file) => mk(file, `${ID}\nanything else\n`)) },
   { name: "the volume file has no line break", arrange: withId((file) => mk(file, ID)) },
+  // The first line decides, however much follows it. 65,536 bytes is where the command once gave up.
+  ...[65535, 65536, 65537, 300000].map((size) => ({ name: `the volume file has ${size} bytes`, arrange: withId((file) => mk(file, `${ID}\n`.padEnd(size, "note\n"))) })),
+  { name: "a long volume file holds another value", arrange: withId((file) => mk(file, `${ID}0\n`.padEnd(70000, "x"))), ...internal },
+  { name: "the volume file has a first line that only begins with the value", arrange: withId((file) => mk(file, ID.padEnd(70000, "x"))), ...internal },
+  { name: "the volume file has the value and a carriage return", arrange: withId((file) => mk(file, `${ID}\r\n`)), ...internal },
+  { name: "the volume file has only the beginning of the value", arrange: withId((file) => mk(file, ID.slice(0, -1))), ...internal },
+  { name: "the volume file is empty", arrange: withId((file) => mk(file, "")), ...internal },
+  { name: "the volume file is a folder", arrange: withId((file) => fs.mkdirSync(file)), ...internal },
   { name: "the volume file is missing", arrange: withId(() => {}), ...internal },
   { name: "the volume file holds another value", arrange: withId((file) => mk(file, `${ID}0\n`)), ...internal },
   { name: "the volume file has the value in its second line", arrange: withId((file) => mk(file, `\n${ID}\n`)), ...internal },
@@ -164,4 +172,38 @@ for (const shell of SHELLS) test(`${shell}: a managed folder exports its variabl
   fs.appendFileSync(s.config, 'DEV_LAYOUT="work managed DEV_WORKSHOP Worktrees and jobs"\n');
   assert.equal(sourced(s, shell, 'printf %s "$DEV_WORKSHOP"'), homeWork(s));
   assert.equal(loadConf(s.env).devLayout[0].variable, "DEV_WORKSHOP");
+});
+
+// Every policy key and the variables of the layout belong to the host as well. It can have made them read-only, which no
+// file can undo, and the shell that loads env.zsh must go on.
+const KEYS = ["EXTERNAL_VOLUME", "EXTERNAL_VOLUME_ID", "EXTERNAL_ROOT", "EXTERNAL_CACHE", "INTERNAL_ROOT", "LAB_ROOT", "MODELS_ROOT", "SD_VOLUME",
+  "DEV_EXTERNAL", "STORAGE_CONF_VERSION", "DEV_TOP_ALLOW", "HOME_DOT_ALLOW", "HOME_DOTFILE_ALLOW", "DEV_DOT_ALLOW", "DEV_LAYOUT", "DEV_EXTERNAL_LAYOUT",
+  "DEV_RULE", "DEV_IGNORE", "DEV_EXTERNAL_IGNORE", "DEV_REPO_DIRS", "DEV_SIZE_DIRS", ...NUMBERS];
+const MODES = [["/bin/zsh", "-f"], ["/bin/zsh", "-f", "-e", "-u"], ["/bin/bash"], ["/bin/bash", "-e", "-u"], ["/bin/bash", "--posix"], ["/bin/bash", "--posix", "-e"]];
+for (const [shell, ...flags] of MODES) test(`read-only policy names of the host stop neither the shell nor the routing: ${[shell, ...flags].join(" ")}`, () => {
+  const run = (s, script) => spawnSync(shell, [...flags, "-c", script, "fixture", ENV_ZSH], { cwd: s.root, env: { ...s.env, TMPDIR: s.root }, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 5000 });
+  for (const names of [[...KEYS, "DEV_RECORDS"], ["LAB_ROOT"], ["DEV_EXTERNAL"], ["DEV_RECORDS"]]) for (const value of ["host", "", "/host/path", "__cd_yes", "__cd_no"]) for (const extension of [false, true]) {
+    const s = sim(), label = `${names.length} names, ${JSON.stringify(value)}, ${extension}`;
+    fs.appendFileSync(s.config, 'DEV_LAYOUT="records keep DEV_RECORDS Paperwork"\nDEPS_CAP_GB=5\n');
+    // The private file still sees the policy under the ordinary names that are free.
+    if (extension) mk(path.join(s.home, "dev/machine/env.private.zsh"), 'export SEEN="$MODELS_ROOT"\n');
+    const show = 'printf "%s|" "$DEV_ENV_LOADED" "$CLEAN_DEV_MODE" "$DEVCACHE" "$CLEAN_DEV_WORK" "$DEVLAB" "$DEVDRIVE" "${SEEN-}"';
+    const r = run(s, `readonly ${names.map((name) => `${name}='${value}'`).join(" ")}; . "$1"; . "$1"; ${show}; printf "%s|" ${names.map((name) => `"$${name}"`).join(" ")}; echo end`);
+    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+    assert.equal(r.stderr, "", label);
+    const seen = !extension ? "" : names.includes("MODELS_ROOT") ? value : path.join(s.vol, "models");
+    assert.equal(r.stdout, `1|external|${s.ext}|${path.join(s.vol, "dev")}|${path.join(s.vol, "dev/lab")}|${path.join(s.vol, "dev")}|${seen}|${`${value}|`.repeat(names.length)}end\n`, label);
+  }
+  // Free names behave as before: the host's value comes back and nothing of the policy stays behind.
+  const s = sim();
+  mk(path.join(s.home, "dev/machine/env.private.zsh"), "MODELS_ROOT=/mine\n");
+  const r = run(s, 'LAB_ROOT=/host/lab; . "$1"; printf "%s|%s|%s|%s\\n" "$LAB_ROOT" "$MODELS_ROOT" "${EXTERNAL_ROOT-unset}" "$DEV_EXTERNAL"; set');
+  assert.equal(r.stdout.split("\n", 1)[0], `/host/lab|/mine|unset|${s.vol}/dev`, r.stderr);
+  assert.doesNotMatch(r.stdout, /^__cd_/m);
+  // An integer variable takes no path. It keeps its number, and the private file sees the version of the policy only.
+  fs.appendFileSync(s.config, "STORAGE_CONF_VERSION=1\n");
+  mk(path.join(s.home, "dev/machine/env.private.zsh"), 'export SEEN="${STORAGE_CONF_VERSION-unset}"\n');
+  const number = run(s, 'typeset -i DEPS_CAP_GB=5 LAB_ROOT=7 DEV_EXTERNAL=9; STORAGE_CONF_VERSION=8; . "$1"; printf "%s|" "$DEPS_CAP_GB" "$LAB_ROOT" "$DEV_EXTERNAL" "$DEVLAB" "$SEEN" "${STORAGE_CONF_VERSION-unset}"');
+  assert.equal(number.stdout, `5|7|9|${s.vol}/dev/lab|1|unset|`, number.stderr);
+  assert.equal(number.stderr, "");
 });
