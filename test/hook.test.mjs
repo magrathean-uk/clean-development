@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { hook, cli, mk, plugin, refuseMountedVolume, runtime, sim, snapshot } from "./helpers.mjs";
+import { hook, cli, layoutSim, mk, plugin, refuseMountedVolume, runtime, sim, snapshot } from "./helpers.mjs";
 import { hookShimPath, machineDir, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
 import { cliLauncherText, hookShimText } from "../runtime/lib/launch.mjs";
 
@@ -163,4 +163,62 @@ test("low internal space adds no cleanup offer, in either mode", async () => {
   assert.match(contextText(s.env, () => null, s.cwd), /free=Unavailable$/);
   assert.doesNotMatch(text(20), /cleanup available/);
   assert.doesNotMatch(text(300), /cleanup available/);
+});
+
+// Runs `work` and returns the files it gave to the fs function `name`, in order.
+function calls(name, work) {
+  const original = fs[name], files = [];
+  fs[name] = (file, ...rest) => { files.push(file); return original(file, ...rest); };
+  try { work(); } finally { fs[name] = original; }
+  return files;
+}
+
+test("one context line reads the policy once, and resolves the declared folders only for a possible compatibility link", async () => {
+  const { contextText } = await import("../runtime/lib/hook.mjs");
+  const free = () => 500 * 1024 ** 3;
+  for (const mounted of [true, false]) {
+    const s = layoutSim({ mounted });
+    assert.deepEqual(calls("readFileSync", () => contextText(s.env, free, s.cwd)).filter((file) => file === s.config), [s.config], `mounted ${mounted}`);
+  }
+  // The declared folder is a link itself, so reading that link shows that it was resolved.
+  const s = layoutSim(), dev = path.join(s.vol, "dev"), records = path.join(dev, "records");
+  fs.rmdirSync(records); fs.symlinkSync("lab", records);
+  const resolved = () => calls("readlinkSync", () => contextText(s.env, free, s.cwd)).filter((file) => file === records).length;
+  assert.equal(resolved(), 0, "no other link at a root");
+  fs.symlinkSync("lab", path.join(dev, "one")); fs.symlinkSync("lab", path.join(dev, "two"));
+  assert.equal(resolved(), 1, "once for both links");
+});
+
+test("nothing is kept between context lines: a changed policy and a missing drive count at once", async () => {
+  const { contextText } = await import("../runtime/lib/hook.mjs");
+  const s = layoutSim(), line = () => contextText(s.env, () => 500 * 1024 ** 3, s.cwd);
+  const expected = (mode, root, findings) => `clean-development: mode=${mode}; root=${root}; free=500 GiB; layout: ${findings} findings, run clean-development layout --check`;
+  // The findings are the missing README of each root in use, and Extra until the policy declares it.
+  mk(path.join(s.home, "dev", "Extra", "file"));
+  assert.equal(line(), expected("external", s.ext, 3));
+  s.env.DEV_STORAGE_VOLUME_TEST = "absent"; fs.renameSync(s.vol, path.join(s.root, "unplugged"));
+  assert.equal(line(), expected("internal", s.int, 2));
+  s.env.DEV_STORAGE_VOLUME_TEST = "mounted"; fs.renameSync(path.join(s.root, "unplugged"), s.vol);
+  fs.appendFileSync(s.config, 'DEV_LAYOUT="Extra keep Declared later"\n');
+  assert.equal(line(), expected("external", s.ext, 2));
+  fs.appendFileSync(s.config, "INTERNAL_ROOT=relative\n");
+  assert.match(line(), /mode=internal;.*; storage\.conf is invalid, external storage disabled: run clean-development report --check$/);
+});
+
+test("nothing is kept between context lines: a changed declared folder and project file count at once", async () => {
+  const { contextText } = await import("../runtime/lib/hook.mjs");
+  const s = layoutSim({ mounted: false }), line = () => contextText(s.env, () => 500 * 1024 ** 3, s.cwd);
+  const records = path.join(s.home, "dev", "records"), [first, second] = ["first", "second"].map((name) => path.join(s.root, name));
+  mk(path.join(first, "file")); mk(path.join(second, "file"));
+  fs.rmSync(records, { recursive: true }); fs.symlinkSync(first, records);
+  // Old is a compatibility link only while the declared folder leads to the same place. The other finding is the README.
+  fs.symlinkSync(first, path.join(s.home, "dev", "Old"));
+  assert.match(line(), /; layout: 1 finding, run clean-development layout --check$/);
+  fs.unlinkSync(records); fs.symlinkSync(second, records);
+  assert.match(line(), /; layout: 2 findings, run clean-development layout --check$/);
+  const lanes = (value) => mk(path.join(s.cwd, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: value }));
+  lanes({ test: { host: "linux", cmd: "npm test" } });
+  assert.match(line(), /; lanes: linux 1, windows 0, mac 0$/);
+  lanes({ test: { host: "linux", cmd: "npm test" }, check: { host: "linux", cmd: "npm run check" } });
+  assert.match(line(), /; lanes: linux 2, windows 0, mac 0$/);
 });
