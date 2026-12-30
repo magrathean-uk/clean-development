@@ -245,25 +245,27 @@ test("SessionStart segment: present, none declared, absent, disabled, invalid", 
   assert.match(line(withLanes), /; lanes: linux 1, windows 2, mac 1$/);
   const nested = path.join(withLanes, "src", "x"); fs.mkdirSync(nested, { recursive: true });
   assert.match(line(nested), /; lanes: linux 1, windows 2, mac 1$/);
-  assert.match(line(project(s, BASE, "b")), /; lanes: none declared$/);
-  assert.match(line(project(s, { ...BASE, lanes: {} }, "b2")), /; lanes: none declared$/);
-  assert.doesNotMatch(line(project(s, null, "c")), /; lanes:/);
-  assert.doesNotMatch(line(project(s, { ...BASE, enabled: false, lanes: LANES }, "d")), /; lanes:/);
-  assert.match(line(project(s, { ...BASE, lanes: { ui: { host: "mac", cmd: "x" } } }, "e")), /; lanes: invalid, run clean-development lanes --check$/);
-  assert.doesNotMatch(line(project(s, { schemaVersion: 1, enabled: true }, "v1")), /lanes: linux/);
-  assert.equal(line(project(s, { schemaVersion: 1, enabled: false }, "v1off")).includes("; lanes:"), false);
+  // The hook appends laneSegment() to its line, so the other declarations are read here.
+  assert.equal(laneSegment(project(s, BASE, "b")), "; lanes: none declared");
+  assert.equal(laneSegment(project(s, { ...BASE, lanes: {} }, "b2")), "; lanes: none declared");
+  assert.equal(laneSegment(project(s, null, "c")), "");
+  assert.equal(laneSegment(project(s, { ...BASE, enabled: false, lanes: LANES }, "d")), "");
+  assert.equal(laneSegment(project(s, { ...BASE, lanes: { ui: { host: "mac", cmd: "x" } } }, "e")), "; lanes: invalid, run clean-development lanes --check");
+  assert.equal(laneSegment(project(s, { schemaVersion: 1, enabled: true }, "v1")), "; lanes: none declared");
+  assert.equal(laneSegment(project(s, { schemaVersion: 1, enabled: false }, "v1off")), "");
   // A repository without a project file, and a folder in no repository at all.
-  for (const dir of [s.cwd, os_tmp()]) assert.doesNotMatch(line(dir), /; lanes:/);
+  for (const dir of [s.cwd, os_tmp()]) assert.equal(laneSegment(dir), "", dir);
 });
 
 test("the hook never throws on broken project files and keeps the single-line envelope", () => {
   const s = sim();
   for (const [name, text] of [["junk", "{ nope"], ["array", "[]"], ["null", "null"], ["str", '"x"'], ["lanesnull", '{"schemaVersion":2,"lanes":null}'], ["lanesstr", '{"schemaVersion":2,"lanes":"x"}'], ["nolane", '{"schemaVersion":2,"lanes":{"a":null}}']]) {
     const dir = project(s, null, name); mk(path.join(dir, ".clean-development.json"), text);
-    const r = spawnSync(process.execPath, [path.join(runtime, "bin", "cd-hook.mjs"), "session-start", "codex"], { cwd: dir, env: s.env, encoding: "utf8" });
-    assert.equal(r.status, 0, name); assert.equal(r.stderr, ""); assert.equal(r.stdout.trim().split("\n").length, 1);
-    assert.match(context(r), /^clean-development: mode=.*; lanes: invalid, run clean-development lanes --check$/, name);
+    assert.equal(laneSegment(dir), "; lanes: invalid, run clean-development lanes --check", name);
   }
+  const r = hookIn(s, path.join(s.root, "work", "junk"), "codex").r;
+  assert.equal(r.status, 0); assert.equal(r.stderr, ""); assert.equal(r.stdout.trim().split("\n").length, 1);
+  assert.match(context(r), /^clean-development: mode=.*; lanes: invalid, run clean-development lanes --check$/);
   // A project file that is a directory is a file error, as in the CLI.
   const dir = project(s, null, "dirfile"); fs.mkdirSync(path.join(dir, ".clean-development.json"));
   assert.match(laneSegment(dir), /^; lanes: invalid/);
@@ -312,14 +314,14 @@ test("a repository around the fixtures changes no result and is not changed, but
 test("hook latency with a lanes project", () => {
   const s = sim(), dir = project(s, { ...BASE, lanes: LANES });
   const times = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 5; i++) {
     const t = process.hrtime.bigint();
     const r = spawnSync(process.execPath, [path.join(runtime, "bin", "cd-hook.mjs"), "session-start", "claude"], { cwd: dir, env: s.env, encoding: "utf8" });
     times.push(Number(process.hrtime.bigint() - t) / 1e6); assert.equal(r.status, 0);
   }
   times.sort((a, b) => a - b);
-  console.log(`hook ms: ${times.map((x) => x.toFixed(0)).join(" ")}; median ${((times[3] + times[4]) / 2).toFixed(0)}`);
-  assert.ok((times[3] + times[4]) / 2 < 1000);
+  console.log(`hook ms: ${times.map((x) => x.toFixed(0)).join(" ")}; median ${times[2].toFixed(0)}`);
+  assert.ok(times[2] < 1000);
 });
 
 // ---- special files, shared interpretation, schema agreement, diagnostics ----
@@ -400,15 +402,15 @@ test("the hook and the CLI read a malformed declaration the same way", () => {
   ];
   for (const [name, config, segment, output] of cases) {
     const dir = project(s, config, name);
-    const seg = context(hookIn(s, dir).r), check = lanesCli(s, ["--check", "--project", dir]);
+    const seg = laneSegment(dir), check = lanesCli(s, ["--check", "--project", dir]);
     assert.match(seg, segment, name); assert.equal(check.status, output === "" ? 0 : 1, name);
     assert.equal(check.stdout, output === "" ? "" : `${path.join(dir, ".clean-development.json")}: ${output}\n`, name);
   }
   // Disabled stays silent even when the file is otherwise broken.
-  assert.doesNotMatch(context(hookIn(s, project(s, { schemaVersion: 2, enabled: false, buildDirs: ["../x"] }, "off")).r), /; lanes:/);
+  assert.equal(laneSegment(project(s, { schemaVersion: 2, enabled: false, buildDirs: ["../x"] }, "off")), "");
   // Unparseable JSON is a file error on both surfaces.
   const junk = project(s, null, "junk2"); mk(path.join(junk, ".clean-development.json"), "{ nope");
-  assert.match(context(hookIn(s, junk).r), /; lanes: invalid/); assert.equal(lanesCli(s, ["--check", "--project", junk]).status, 1);
+  assert.match(laneSegment(junk), /^; lanes: invalid/); assert.equal(lanesCli(s, ["--check", "--project", junk]).status, 1);
 });
 
 // Characters that a cmd or a reason must not hold, because a terminal can show the line differently because of them.

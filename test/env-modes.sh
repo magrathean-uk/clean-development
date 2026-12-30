@@ -271,11 +271,8 @@ NS=bbbbbbbb-bbbb-4bbb-8bbb-aabbccddeeff; NT=019a2b3c-4d5e-7f60-8a9b-112233445566
 ok N.both "$(get CLEAN_DEV_BUILDS CLAUDE_CODE_SESSION_ID=$NS CODEX_THREAD_ID=$NT)" "$EXT/builds/c-aabbccddeeff"
 ok N.blank "$(get TMPDIR CLAUDE_CODE_SESSION_ID= CODEX_THREAD_ID=$NT)" "$EXT/scratch/x-112233445566/tmp"
 
-# O placeholder, short and non-ASCII ids get no key (terminal routing); deliberate 12+ character ids stay valid
-ok O.placeholder "$(get TMPDIR CLAUDE_CODE_SESSION_ID=aaaaaaaa-to-be-unset)" "$DEF"
-ok O.short "$(get CLEAN_DEV_SCRATCH CODEX_THREAD_ID=KEY1)" UNSET
+# O a stub token and a non-ASCII id in a UTF-8 locale get no key; the other ids are in the table below
 ok O.stubtoken "$(get CLEAN_DEV_SCRATCH CODEX_THREAD_ID=ol2-stub-key)" UNSET
-ok O.handset "$(get CLEAN_DEV_SCRATCH CODEX_THREAD_ID=maintree0001)" "$EXT/scratch/x-maintree0001"
 ok O.utf8 "$(z LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 CODEX_THREAD_ID=019a2b3c-4d5e-7f60-8a9b-00000000000é /bin/bash -c '. "$HOME/dev/machine/env.zsh"; printf %s "${CLEAN_DEV_SCRATCH-UNSET}"' 2>/dev/null)" UNSET
 
 # Agent ID rule matches report: each harness rejects short/placeholder/non-ASCII IDs, and accepts 12+ ASCII IDs.

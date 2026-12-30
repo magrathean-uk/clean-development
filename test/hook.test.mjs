@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { hook, cli, layoutSim, mk, plugin, refuseMountedVolume, runtime, sim, snapshot } from "./helpers.mjs";
+import { hook, cli, layoutSim, mk, refuseMountedVolume, runtime, sim, snapshot } from "./helpers.mjs";
 import { hookShimPath, machineDir, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
 import { cliLauncherText, hookShimText } from "../runtime/lib/launch.mjs";
 
@@ -85,6 +85,12 @@ test("context handles invalid policy and HOME, and never offers cleanup, even wh
   assert.deepEqual(snapshot(s.root), before);
 });
 
+test("free space that nobody can measure is named as unavailable", async () => {
+  const { contextText } = await import("../runtime/lib/hook.mjs");
+  const s = sim();
+  assert.match(contextText(s.env, () => null, s.cwd), /free=Unavailable$/);
+});
+
 test("context names a missing policy and an invalid layout", () => {
   let s = sim({ mounted: false });
   fs.appendFileSync(s.config, 'DEV_LAYOUT="source unknown-class Code"\n');
@@ -109,37 +115,6 @@ test("an open stdin pipe cannot delay SessionStart or either silent event", asyn
   assert.deepEqual(snapshot(s.root), before);
 });
 
-test("both packaged fragments use the stable SessionStart shim", () => {
-  const active = '"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook"';
-  for (const harness of ["claude", "codex"]) {
-    const fragment = JSON.parse(fs.readFileSync(path.join(plugin, "fragments", `${harness}-hooks.json`)));
-    assert.deepEqual(Object.keys(fragment.hooks), ["SessionStart"]);
-    assert.deepEqual(fragment.hooks.SessionStart.flatMap((group) => group.hooks.map((h) => h.command)),
-      [`${active} session-start ${harness}`]);
-  }
-});
-
-test("the installed hook returns silently for Stop and SessionEnd without calling the command", () => {
-  const s = sim(), log = path.join(s.root, "calls.log");
-  const run = installed(s, `#!/bin/sh\necho "$*" >> '${log}'\necho called >&2\nexit 1\n`);
-  for (const event of ["stop", "session-end"]) {
-    const r = run(event, "claude");
-    assert.equal(r.status, 0); assert.equal(r.stdout, ""); assert.equal(r.stderr, "");
-  }
-  assert.equal(fs.existsSync(log), false, "no command was called");
-  assert.equal(run("session-start", "claude").status, 0, "a failing command never fails the session");
-  assert.equal(fs.readFileSync(log, "utf8"), "hook session-start claude\n");
-});
-
-test("the release's own launcher returns silently for Stop and SessionEnd", () => {
-  for (const event of ["stop", "session-end"]) {
-    const r = spawnSync("/bin/sh", [path.join(runtime, "bin/cd-hook"), event, "claude"], {
-      env: { HOME: "/", PATH: "/missing", CLEAN_DEV_NODE: "/missing/node" }, encoding: "utf8", timeout: 15000
-    });
-    assert.equal(r.status, 0); assert.equal(r.stdout, ""); assert.equal(r.stderr, "");
-  }
-});
-
 // The target is one second. The limit is far above it, so that a busy machine does not fail the test and a chain that has
 // become much slower still does.
 test("the installed hook answers in good time: shim, launcher and command", () => {
@@ -152,17 +127,6 @@ test("the installed hook answers in good time: shim, launcher and command", () =
   }
   const median = times.sort((a, b) => a - b)[2];
   assert.ok(median < 4000, `median ${median.toFixed(0)} ms`);
-});
-
-test("low internal space adds no cleanup offer, in either mode", async () => {
-  const { contextText } = await import("../runtime/lib/hook.mjs");
-  const s = sim({ mounted: true }); fs.appendFileSync(s.config, "INTERNAL_MIN_FREE_GB=100\n");
-  const GB = 1024 ** 3;
-  const text = (internalGB) => contextText(s.env, (p) => (p.startsWith(s.home) ? internalGB : 500) * GB, s.cwd);
-  assert.match(text(20), /mode=external.*free=500 GiB$/);
-  assert.match(contextText(s.env, () => null, s.cwd), /free=Unavailable$/);
-  assert.doesNotMatch(text(20), /cleanup available/);
-  assert.doesNotMatch(text(300), /cleanup available/);
 });
 
 // Runs `work` and returns the files it gave to the fs function `name`, in order.

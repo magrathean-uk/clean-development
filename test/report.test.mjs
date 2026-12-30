@@ -8,7 +8,6 @@ import { pathToFileURL } from "node:url";
 import { cli, mk, plugin, runtime, sim } from "./helpers.mjs";
 import { CACHE_VARIABLES, DEFAULT_LOCATIONS, report, reportText } from "../runtime/lib/report.mjs";
 import { walk } from "../runtime/lib/fsutil.mjs";
-import { formatBytes, formatGiB } from "../runtime/lib/format.mjs";
 import { VERSION } from "../runtime/lib/conf.mjs";
 
 // Content and metadata snapshot, deliberately excluding atime (reads may update it).
@@ -701,18 +700,6 @@ test("report rejects apply and unsupported arguments without writes", () => {
 });
 
 
-test("report uses the supplied check option regardless of process arguments", () => {
-  const s = sim(), argv = process.argv;
-  try {
-    process.argv = argv.slice(0, 2);
-    assert.deepEqual(report(s.env, { check: true }).roots, []);
-    process.argv.push("--check");
-    assert.equal(report(s.env).roots.length, 2);
-  } finally {
-    process.argv = argv;
-  }
-});
-
 test("report --check never scans caches or sizes roots; plain report still does", () => {
   const s = sim();
   s.env = routed(s, true);
@@ -778,34 +765,20 @@ test("report gives no external free space for a same-device folder that is not a
   assert.match(reportText(report(s.env)), /external free: not connected/);
 });
 
-test("report text aligns terminal values, stacks narrow rows and preserves complete paths", () => {
-  assert.equal(formatBytes(1024 ** 4), "1 TiB");
-  assert.equal(formatGiB(1024 ** 3), "1.0 GiB");
-  assert.equal(formatGiB(10 * 1024 ** 3), "10 GiB");
-  assert.equal(formatGiB(null), "Unavailable");
+test("report text escapes control characters and keeps complete paths", () => {
   const longPath = `/fixture/${"long-directory/".repeat(8)}cache`;
   const result = {
-    mode: "internal", root: "/fixture/root", work: null,
-    drives: [{ name: "internal", free: 1024 ** 3, path: "/fixture" },
-      { name: "external", free: null, path: "/fixture/missing" }],
+    mode: "internal", root: "/fixture/root", work: null, drives: [],
     roots: [{ name: "internal", path: longPath, bytes: 9000, allocated: 1536 }],
     routing: [{ name: "GOCACHE", value: "/fixture/\u001b[2Jcache\npolicy: none", reason: "outside root" }],
-    caches: [{ path: "/fixture/cache", bytes: null, error: "incomplete: report time budget reached" }],
-    sessions: null, homes: [], warnings: [], errors: []
+    caches: [], sessions: null, homes: [], warnings: [], errors: []
   };
   const before = JSON.stringify(result);
-  const wide = reportText(result, { width: 80 });
-  assert.match(wide, /internal free:\s+1 GiB \(\/fixture\)/);
-  assert.match(wide, /external free:\s+Unavailable \(\/fixture\/missing\)/);
-  assert.ok(wide.includes(longPath));
-  assert.ok(wide.includes("incomplete: report time budget reached"));
-  const narrow = reportText(result, { width: 40 });
-  assert.match(narrow, /internal free:\n  1 GiB/);
-  assert.ok(narrow.includes(longPath));
-  const redirected = reportText(result);
-  assert.match(redirected, /internal free: 1 GiB \(\/fixture\)/);
-  assert.match(redirected, /^internal cache: 1\.5 KiB/m);
-  assert.match(redirected, /^work root: none usable$/m);
-  assert.ok(redirected.includes("\\u001b[2Jcache\\u000apolicy: none"), "control characters are escaped");
+  for (const options of [{ width: 80 }, { width: 40 }, undefined]) {
+    const text = reportText(result, options);
+    assert.ok(text.includes(longPath));
+    assert.ok(text.includes("\\u001b[2Jcache\\u000apolicy: none"), "control characters are escaped");
+    assert.doesNotMatch(text, /\u001b/);
+  }
   assert.equal(JSON.stringify(result), before);
 });

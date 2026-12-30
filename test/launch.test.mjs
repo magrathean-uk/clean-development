@@ -111,6 +111,18 @@ test("install.sh repeats what an unusable Node on PATH says, so that a pinned ve
   }
 });
 
+test("install.sh passes over an older Node in the home folder and refuses an override that cannot be used", () => {
+  const s = installFixture(), supported = path.join(s.bin, "node");
+  fs.symlinkSync(process.execPath, supported);
+  const old = exe(path.join(s.home, ".local/bin/node"), "echo v18.20.4");
+  let r = run(s, s.install, []);
+  assert.equal(r.stdout, `${supported}\n`, r.stderr);
+  for (const [node, said] of [[path.join(s.root, "missing-node"), /CLEAN_DEV_NODE is not executable/], [old, /CLEAN_DEV_NODE must be Node\.js 22\.0 or later/]]) {
+    r = run(s, s.install, [], { CLEAN_DEV_NODE: node });
+    assert.equal(r.status, 1); assert.equal(r.stdout, ""); assert.match(r.stderr, said);
+  }
+});
+
 test("the release check finds every file that states another minimum Node than package.json", () => {
   const s = sim({ mounted: false }), copy = path.join(s.root, "package");
   fs.cpSync(plugin, copy, { recursive: true, filter: (from) => ![".git", "node_modules", "test"].includes(path.basename(from)) });

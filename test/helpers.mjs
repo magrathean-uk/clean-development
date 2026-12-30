@@ -4,6 +4,10 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Fixtures get the same modes on every machine. With a mask of 002 the made-up folders would be open to the group, and the
+// installer would rightly warn about that in a test that expects no such warning.
+process.umask(0o022);
+
 export const plugin = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const runtime = path.join(plugin, "runtime");
 // Tests that need files of a containing private repository run only when CLEAN_DEV_TEST_PRIVATE_SOURCE=1 asks for them.

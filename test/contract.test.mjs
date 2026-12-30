@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { cli, hook, mk, plugin, sim, snapshot } from "./helpers.mjs";
 import { loadConf, VERSION } from "../runtime/lib/conf.mjs";
@@ -542,6 +542,9 @@ test("contract hook command, envelope and context branches", () => {
     const fragment = JSON.parse(fs.readFileSync(path.join(plugin, `fragments/${harness}-hooks.json`)));
     assert.deepEqual(Object.keys(fragment.hooks), ["SessionStart"]);
     const [group] = fragment.hooks.SessionStart, [handler] = group.hooks;
+    assert.deepEqual([fragment.hooks.SessionStart.length, group.hooks.length], [1, 1]);
+    // Open sessions keep the command they started with, so it may not name a version.
+    assert.ok(handler.command.startsWith('"$HOME/dev/machine/runtime/clean-development/active/bin/cd-hook" '), handler.command);
     assert.equal(handler.command, command.replace("<claude|codex>", harness), "contract hook command");
     assert.equal(handler.timeout, 30); assert.equal(group.matcher, "startup|resume|clear|compact|fork");
     const s = fixture(), before = snapshot(s.root);
@@ -630,7 +633,7 @@ test("contract install layout, records, locks and rollback paths", { skip: proce
   assert.equal(retry.status, 1); assert.match(retry.stderr, /no committed transaction/);
 });
 
-test("contract negative fixture copies reject each kind of drift", () => {
+test("contract negative fixture copies reject each kind of drift", async () => {
   const mutations = [
     ["CLI usage", "  version\n", "  changed-version\n", "CLI usage"],
     ["exit codes", "| 3 | Cleanup", "| 4 | Cleanup", "exit codes"],
@@ -648,23 +651,32 @@ test("contract negative fixture copies reject each kind of drift", () => {
     ["install layout", "| rollback-lock-module | M/runtime/clean-development/V/install-lock.mjs |",
       "| rollback-lock-module | M/runtime/clean-development/V/missing-lock.mjs |", "contract installed rollback-lock-module"]
   ];
-  for (const [pattern, from, to, diagnostic] of mutations) {
-    if (pattern === "install layout" && process.platform !== "darwin") continue;
-    if (pattern === "routing export" && process.getuid?.() === 0) continue; // that test is skipped as root
+  const check = async ([pattern, from, to, diagnostic]) => {
+    if (pattern === "install layout" && process.platform !== "darwin") return;
+    if (pattern === "routing export" && process.getuid?.() === 0) return; // that test is skipped as root
     const s = fixture(), original = source();
     assert.ok(original.includes(from), `mutation anchor: ${pattern}`);
     const file = mk(path.join(s.root, "CONTRACT.md"), original.replace(from, to));
     const childEnv = { ...process.env, CLEAN_DEV_CONTRACT_FILE: file };
     delete childEnv.NODE_TEST_CONTEXT; // A fresh test runner, not Node's inherited child-test context.
-    const run = spawnSync(process.execPath, ["--test", `--test-name-pattern=contract ${pattern}`, self], {
-      cwd: s.root, env: childEnv, encoding: "utf8", timeout: 90000
+    const run = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["--test", `--test-name-pattern=contract ${pattern}`, self], {
+        cwd: s.root, env: childEnv, stdio: ["ignore", "pipe", "pipe"], timeout: 90000
+      });
+      let stdout = "", stderr = "";
+      child.stdout.setEncoding("utf8").on("data", (data) => { stdout += data; });
+      child.stderr.setEncoding("utf8").on("data", (data) => { stderr += data; });
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
     });
     assert.equal(run.status, 1, `negative ${pattern}: expected test failure\n${run.stdout}\n${run.stderr}`);
     assert.ok(run.stdout.includes(diagnostic), `negative ${pattern}: wrong failure\n${run.stdout}`);
     console.log(`negative drift ${pattern}: exit ${run.status}; ${diagnostic}`);
-  }
+  };
+  // Each mutation has a fixture of its own and runs in a process of its own, so a few run at a time.
+  const queue = [...mutations];
+  await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await check(queue.shift()); }));
 });
-
 
 const guard = (s, ...args) => spawnSync(process.execPath, [path.join(plugin, "scripts/check-standalone.mjs"), ...args], {
   cwd: s.root, env: s.env, encoding: "utf8", timeout: 15000
@@ -681,31 +693,34 @@ test("contract and every other file pass the standalone guard, which refuses eac
   const { s, root } = guardFixture(), good = guard(s, root);
   assert.equal(good.status, 0, good.stderr);
   assert.match(good.stdout, /ok \(4 files\)/);
-  for (const [form, line] of [["source-path", "cd ~/dev/source/thing"], ["package-prefix", "see clean-development/docs/usage.md"],
+  const forms = [["source-path", "cd ~/dev/source/thing"], ["package-prefix", "see clean-development/docs/usage.md"],
     ["marketplace-manifest", "edit marketplace.json"], ["root-bin-path", "run `bin/tool`"], ["mirror-claim", "This is mirrored from elsewhere"],
-    ["person", "decided by G, later"], ["private-tool", "hostman-run x"], ["private-tool", "win-run x"], ["private-tool", "The monorepo installer copies it"]]) {
-    // Not only documents: scripts, policies and the skill ship as well.
-    for (const name of ["CONTRACT.md", "machine/storage.conf", "runtime/lib/x.mjs", "skills/clean-development/SKILL.md"]) {
-      const file = path.join(root, name), before = fs.existsSync(file) ? fs.readFileSync(file) : null;
-      mk(file, `${before ?? ""}\n${line}\n`);
-      const bad = guard(s, root);
-      assert.equal(bad.status, 1, `${form} in ${name}`);
-      assert.match(bad.stderr, new RegExp(`^check-standalone: 1 problem\\(s\\)\n${name.replaceAll(".", "\\.")}:\\d+: ${form}: `));
-      if (before) fs.writeFileSync(file, before); else fs.unlinkSync(file);
-    }
-    mk(path.join(root, "test/x.mjs"), line);
-    assert.equal(guard(s, root).status, 0, `${form} in a test`);
+    ["person", "decided by G, later"], ["private-tool", "hostman-run x"], ["private-tool", "win-run x"], ["private-tool", "The monorepo installer copies it"]];
+  const lines = forms.map(([, line]) => line).join("\n");
+  // Not only documents: scripts, policies and the skill ship as well. One run names every line that it refuses.
+  const expected = [], restore = [];
+  for (const name of ["CONTRACT.md", "machine/storage.conf", "runtime/lib/x.mjs", "skills/clean-development/SKILL.md"]) {
+    const file = path.join(root, name), before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    mk(file, `${before ?? ""}\n${lines}\n`);
+    const first = (before ?? "").split("\n").length + 1;
+    forms.forEach(([form], i) => expected.push(`${name}:${first + i}: ${form}`));
+    restore.push(() => { if (before === null) fs.unlinkSync(file); else fs.writeFileSync(file, before); });
   }
+  const bad = guard(s, root), [head, ...found] = bad.stderr.trimEnd().split("\n");
+  assert.equal(bad.status, 1, bad.stderr);
+  assert.equal(head, `check-standalone: ${expected.length} problem(s)`);
+  equalSet(found.map((line) => line.split(": ").slice(0, 2).join(": ")), expected, "refused lines");
+  restore.forEach((undo) => undo());
+  mk(path.join(root, "test/x.mjs"), lines);
+  assert.equal(guard(s, root).status, 0, "the forms in a test");
   // The folder of all checkouts is a rule of cleanup, not somebody's path.
   mk(path.join(root, "docs/x.md"), "Repositories lie in ~/dev/source, or elsewhere.\n");
   assert.equal(guard(s, root).status, 0);
-  for (const name of ["README.md", "AGENTS.md", "CONTRIBUTING.md", "CONTRACT.md"]) {
-    const file = path.join(root, name), before = fs.readFileSync(file);
-    fs.unlinkSync(file);
-    const bad = guard(s, root);
-    assert.equal(bad.status, 1); assert.ok(bad.stderr.includes(`${name}: missing`));
-    fs.writeFileSync(file, before);
-  }
+  const required = ["README.md", "AGENTS.md", "CONTRIBUTING.md", "CONTRACT.md"];
+  for (const name of required) fs.unlinkSync(path.join(root, name));
+  const missing = guard(s, root);
+  assert.equal(missing.status, 1);
+  for (const name of required) assert.ok(missing.stderr.includes(`${name}: missing`), name);
 });
 
 test("the standalone guard reads a containing repository only when it is asked to", () => {

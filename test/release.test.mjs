@@ -105,30 +105,34 @@ test("the release check refuses runtime or installer bytes that differ from the 
   fs.appendFileSync(module, "// later\n");
   passes("no tag");
   fs.writeFileSync(module, original);
-  for (const tag of [VERSION, `v${VERSION}`]) {
-    git("tag", tag);
-    passes("as tagged");
-    for (const name of ["runtime/lib/format.mjs", "installer.mjs", "install-lock.mjs"]) {
-      const file = path.join(root, name), bytes = fs.readFileSync(file);
-      fs.appendFileSync(file, "// later\n");
-      refuses(tag, name);
-      fs.writeFileSync(file, bytes);
-    }
-    const added = mk(path.join(root, "runtime/lib/added.mjs"), "");
-    refuses(tag, "runtime/lib/added.mjs"); // the installer would copy it too
-    fs.unlinkSync(added);
-    mk(path.join(root, "docs/later.md")); passes("a file outside the release");
-    // Git ignores this one, but the installer would copy it. It leaves out .DS_Store, and what lies elsewhere.
-    mk(path.join(root, "runtime/lib/.DS_Store")); mk(path.join(root, "scripts/debug.log")); passes("ignored files that are not released");
-    for (const name of ["runtime/debug.log", "runtime/lib/caf\u00e9 cache.pyc"]) {
-      const extra = mk(path.join(root, name)), r = check();
-      assert.equal(r.status, 1, name);
-      assert.equal(r.stderr, `not in the tag ${tag} and ignored by Git, but the installer would copy it, so remove it: ${name}\n`);
-      fs.unlinkSync(extra);
-    }
-    // A committed change counts as well.
-    fs.appendFileSync(module, "// later\n"); git("commit", "-qam", "later"); refuses(tag, "runtime/lib/format.mjs");
-    fs.writeFileSync(module, original); git("commit", "-qam", "back");
-    git("tag", "-d", tag);
+  // The other spelling of the tag: one refusal shows that it is found. The rest is the same code for both.
+  git("tag", VERSION);
+  fs.appendFileSync(module, "// later\n");
+  refuses(VERSION, "runtime/lib/format.mjs");
+  fs.writeFileSync(module, original);
+  git("tag", "-d", VERSION);
+  const tag = `v${VERSION}`;
+  git("tag", tag);
+  passes("as tagged");
+  for (const name of ["runtime/lib/format.mjs", "installer.mjs", "install-lock.mjs"]) {
+    const file = path.join(root, name), bytes = fs.readFileSync(file);
+    fs.appendFileSync(file, "// later\n");
+    refuses(tag, name);
+    fs.writeFileSync(file, bytes);
   }
+  const added = mk(path.join(root, "runtime/lib/added.mjs"), "");
+  refuses(tag, "runtime/lib/added.mjs"); // the installer would copy it too
+  fs.unlinkSync(added);
+  mk(path.join(root, "docs/later.md")); passes("a file outside the release");
+  // Git ignores this one, but the installer would copy it. It leaves out .DS_Store, and what lies elsewhere.
+  mk(path.join(root, "runtime/lib/.DS_Store")); mk(path.join(root, "scripts/debug.log")); passes("ignored files that are not released");
+  for (const name of ["runtime/debug.log", "runtime/lib/caf\u00e9 cache.pyc"]) {
+    const extra = mk(path.join(root, name)), r = check();
+    assert.equal(r.status, 1, name);
+    assert.equal(r.stderr, `not in the tag ${tag} and ignored by Git, but the installer would copy it, so remove it: ${name}\n`);
+    fs.unlinkSync(extra);
+  }
+  // A committed change counts as well.
+  fs.appendFileSync(module, "// later\n"); git("commit", "-qam", "later"); refuses(tag, "runtime/lib/format.mjs");
+  fs.writeFileSync(module, original); git("commit", "-qam", "back");
 });

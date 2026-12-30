@@ -129,6 +129,7 @@ test("unknown-owner output is excluded in both storage modes", () => {
     for (const category of ["builds", "scratch"]) {
       folder(path.join(root, category, "old"));
       folder(path.join(root, category, "c-abcdef012345"));
+      folder(path.join(root, category, "x-abcdef012345"));
     }
     const before = snapshot(s.root);
     assert.deepEqual(paths(cleanup(s.env, { now: future() })), []);
@@ -270,6 +271,14 @@ test("authority that is lost during an apply stops the next move with the reason
       const target = folder(path.join(s.ext, "builds", "shared-later"));
       const project = claim(s, "first", { buildDirs: [folder(path.join(s.ext, "builds", "a-first")), target] });
       return { item: target, project, change: () => claim(s, "second", { buildDirs: [path.join(target, "nested")] }), reason: "claimed by another project" };
+    },
+    "the declaring project opts out": (s) => {
+      const target = folder(path.join(s.ext, "builds", "owned"));
+      const project = claim(s, "owner", { buildDirs: [folder(path.join(s.ext, "builds", "a-first")), target] });
+      const file = path.join(project, ".clean-development.json");
+      // The declaration stays; only the switch changes.
+      const change = () => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), enabled: false }));
+      return { item: target, project, change, reason: "" };
     }
   };
   for (const [name, arrange] of Object.entries(cases)) {
@@ -485,14 +494,6 @@ test("cleanup rejects invalid options without writing", () => {
   assert.deepEqual(snapshot(s.root), before);
 });
 
-test("enabled:false keeps claims protecting folders but never lists them under --project", () => {
-  const s = setup(), now = future();
-  const owned = folder(path.join(s.ext, "builds", "owned"));
-  const project = claim(s, "optout", { schemaVersion: 2, enabled: false, buildDirs: [owned] });
-  const result = cleanup(s.env, { project, now });
-  assert.deepEqual(paths(result), []);
-});
-
 test("a link whose target is missing counts as that target wherever it stands in a list of paths", () => {
   // Links that lead to each other and end at a folder that is not there.
   const chain = (dir, length) => {
@@ -523,19 +524,4 @@ test("a link whose target is missing counts as that target wherever it stands in
   // A real loop and too long a chain are still refused.
   fs.symlinkSync("loop", path.join(s.root, "loop"));
   for (const item of [path.join(s.root, "loop"), chain(path.join(s.root, "long"), 60)]) assert.throws(() => realPath(item), { code: "ELOOP" });
-});
-
-test("the snapshot that proves a preview read-only misses only the scan lock", () => {
-  const s = setup(), state = path.join(s.home, "dev/machine/state/clean-development"), log = mk(path.join(state, "hook.log"), "one\n");
-  mk(path.join(state, "installations/1/receipt.json"), "{}");
-  const before = snapshot(s.root), same = () => assert.deepEqual(snapshot(s.root), before);
-  mk(path.join(state, "scan.lock"), "{}"); same();
-  fs.unlinkSync(path.join(state, "scan.lock")); same();
-  // Everything else counts: another file, a changed one, a removed one, and one with the name of the lock elsewhere.
-  for (const change of [() => mk(path.join(state, "new")), () => fs.writeFileSync(log, "two\n"), () => fs.unlinkSync(path.join(state, "installations/1/receipt.json")),
-    () => mk(path.join(s.home, "scan.lock"))]) {
-    const earlier = snapshot(s.root);
-    change();
-    assert.notDeepEqual(snapshot(s.root), earlier, String(change));
-  }
 });

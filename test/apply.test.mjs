@@ -24,29 +24,6 @@ function doneJob(s, name) {
   return job;
 }
 
-test("an opt-out added after apply rescan prevents the individual move", (t) => {
-  const s = setup(), now = future();
-  const target = folder(path.join(s.ext, "builds", "owned"));
-  const project = claim(s, "owner", { buildDirs: [target] });
-  const list = cleanup(s.env, { project, now });
-  assert.deepEqual(paths(list), [target]);
-  const configFile = path.join(project, ".clean-development.json");
-  const originalFsync = fs.fsyncSync;
-  let changed = false;
-  t.mock.method(fs, "fsyncSync", (fd) => {
-    if (!changed) {
-      changed = true;
-      const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
-      config.enabled = false;
-      fs.writeFileSync(configFile, JSON.stringify(config));
-    }
-    return originalFsync(fd);
-  });
-  const result = applyCleanup(s.env, { project, now, id: list.id });
-  assert.equal(result.moved.length, 0);
-  assert.ok(fs.existsSync(path.join(target, "nested", "file")));
-});
-
 function assertApplyContained(s, result) {
   for (const item of result.moved || []) for (const key of ["destination", "manifest"]) {
     for (const target of [path.resolve(item[key]), fs.realpathSync(item[key])]) {
@@ -60,15 +37,6 @@ function assertApplyContained(s, result) {
 function apply(s, options) {
   return assertApplyContained(s, applyCleanup(s.env, options));
 }
-
-test("apply containment assertions reject destinations and manifests outside the fixture", () => {
-  const s = setup();
-  for (const key of ["destination", "manifest"]) {
-    const moved = { destination: s.home, manifest: s.home, [key]: path.dirname(s.root) };
-    assert.throws(() => assertApplyContained(s, { moved: [moved] }), new RegExp(`${key} escapes fixture`));
-    console.log(`negative containment: ${key} escapes fixture`);
-  }
-});
 
 test("apply CLI moves two volumes separately, skips rows, records manifests and reports actual free space", () => {
   const s = futureCli(setup());

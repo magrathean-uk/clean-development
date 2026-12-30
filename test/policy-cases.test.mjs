@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mk, plugin, sim } from "./helpers.mjs";
 import { loadConf } from "../runtime/lib/conf.mjs";
 import { context, VOLUME_ID_FILE } from "../runtime/lib/storage.mjs";
@@ -12,9 +12,16 @@ import { context, VOLUME_ID_FILE } from "../runtime/lib/storage.mjs";
 const ENV_ZSH = path.join(plugin, "machine", "env.zsh");
 const SHELLS = ["/bin/zsh", "/bin/bash"];
 const ID = "3F2504E0-4F89-11D3-9A0C-0305E82C3301";
-const sourced = (s, shell, script) => {
-  const r = spawnSync(shell, ["-c", `. "$1"; ${script}`, "fixture", ENV_ZSH], {
-    cwd: s.root, env: { ...s.env, DEV_ENV_INSPECT_ONLY: "1" }, encoding: "utf8", timeout: 5000 });
+// Shells that run at the same time finish sooner; the wait is long, because a loaded machine starts them slowly.
+const shellRun = (shell, args, options) => new Promise((resolve, reject) => {
+  const child = spawn(shell, args, { ...options, stdio: ["ignore", "pipe", "pipe"], timeout: 30000 });
+  let stdout = "", stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (data) => { stdout += data; });
+  child.stderr.setEncoding("utf8").on("data", (data) => { stderr += data; });
+  child.on("error", reject).on("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
+});
+const sourced = async (s, shell, script) => {
+  const r = await shellRun(shell, ["-c", `. "$1"; ${script}`, "fixture", ENV_ZSH], { cwd: s.root, env: { ...s.env, DEV_ENV_INSPECT_ONLY: "1" } });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 };
@@ -76,7 +83,11 @@ const values = [
     invalid(new RegExp(`${key} must be absolute without \\. or \\.\\. components`), `${key}=relative/path`, `${key}=`, `${key}=\${EXTERNAL_ROOT}/../dev/x`, `${key}=\${EXTERNAL_ROOT}/./x`)),
   ...invalid(/EXTERNAL_ROOT must be below \/Volumes\/External/, "EXTERNAL_ROOT=/elsewhere/dev", (s) => `EXTERNAL_ROOT=${s.vol}2/dev`),
   ...invalid(/EXTERNAL_CACHE must be below EXTERNAL_ROOT/, "EXTERNAL_CACHE=${EXTERNAL_ROOT}", (s) => `EXTERNAL_CACHE=${s.vol}/cache`),
-  ...invalid(/DEV_EXTERNAL must be below \/Volumes\/External/, "DEV_EXTERNAL=/elsewhere/dev", (s) => `DEV_EXTERNAL=${s.vol}2/dev`)
+  ...invalid(/DEV_EXTERNAL must be below \/Volumes\/External/, "DEV_EXTERNAL=/elsewhere/dev", (s) => `DEV_EXTERNAL=${s.vol}2/dev`),
+  { name: "EXTERNAL_ROOT may refer to DEV_EXTERNAL", add: (s) => {
+    mkdir(s.vol, "dev", "machine", "cache");
+    return `DEV_EXTERNAL=${s.vol}/dev\nEXTERNAL_ROOT=\${DEV_EXTERNAL}/machine\nEXTERNAL_CACHE=\${EXTERNAL_ROOT}/cache`;
+  }, root: (s) => path.join(s.vol, "dev", "machine", "cache"), work: (s) => path.join(s.vol, "dev", "work") }
 ];
 
 const protectedFolders = [
@@ -149,7 +160,7 @@ const layout = [
 ];
 
 for (const [part, rows] of Object.entries({ "policy file": files, syntax, values, "protected folders": protectedFolders, drive, "work root": work, layout })) {
-  for (const row of rows) test(`${part}: ${JSON.stringify(row.name)}`, { skip: row.skip || false }, () => {
+  for (const row of rows) test(`${part}: ${JSON.stringify(row.name)}`, { skip: row.skip || false }, async () => {
     const s = sim();
     row.arrange?.(s);
     if (row.add) fs.appendFileSync(s.config, `${typeof row.add === "function" ? row.add(s) : row.add}\n`);
@@ -161,16 +172,15 @@ for (const [part, rows] of Object.entries({ "policy file": files, syntax, values
     const want = { mode: expected.mode, root: expected.root(s), work: expected.work?.(s) ?? null };
     const { mode, root, work: selected } = context(s.env);
     assert.deepEqual({ mode, root, work: selected }, want, "runtime");
-    for (const shell of SHELLS) {
-      assert.equal(sourced(s, shell, 'printf "%s|%s|%s" "$CLEAN_DEV_MODE" "$DEVCACHE" "${CLEAN_DEV_WORK-UNSET}"'), `${want.mode}|${want.root}|${want.work ?? "UNSET"}`, shell);
-    }
+    const printed = await Promise.all(SHELLS.map((shell) => sourced(s, shell, 'printf "%s|%s|%s" "$CLEAN_DEV_MODE" "$DEVCACHE" "${CLEAN_DEV_WORK-UNSET}"')));
+    for (const [i, shell] of SHELLS.entries()) assert.equal(printed[i], `${want.mode}|${want.root}|${want.work ?? "UNSET"}`, shell);
   });
 }
 
-for (const shell of SHELLS) test(`${shell}: a managed folder exports its variable like every other class`, () => {
+for (const shell of SHELLS) test(`${shell}: a managed folder exports its variable like every other class`, async () => {
   const s = sim();
   fs.appendFileSync(s.config, 'DEV_LAYOUT="work managed DEV_WORKSHOP Worktrees and jobs"\n');
-  assert.equal(sourced(s, shell, 'printf %s "$DEV_WORKSHOP"'), homeWork(s));
+  assert.equal(await sourced(s, shell, 'printf %s "$DEV_WORKSHOP"'), homeWork(s));
   assert.equal(loadConf(s.env).devLayout[0].variable, "DEV_WORKSHOP");
 });
 
@@ -180,20 +190,25 @@ const KEYS = ["EXTERNAL_VOLUME", "EXTERNAL_VOLUME_ID", "EXTERNAL_ROOT", "EXTERNA
   "DEV_EXTERNAL", "STORAGE_CONF_VERSION", "DEV_TOP_ALLOW", "HOME_DOT_ALLOW", "HOME_DOTFILE_ALLOW", "DEV_DOT_ALLOW", "DEV_LAYOUT", "DEV_EXTERNAL_LAYOUT",
   "DEV_RULE", "DEV_IGNORE", "DEV_EXTERNAL_IGNORE", "DEV_REPO_DIRS", "DEV_SIZE_DIRS", ...NUMBERS];
 const MODES = [["/bin/zsh", "-f"], ["/bin/zsh", "-f", "-e", "-u"], ["/bin/bash"], ["/bin/bash", "-e", "-u"], ["/bin/bash", "--posix"], ["/bin/bash", "--posix", "-e"]];
-for (const [shell, ...flags] of MODES) test(`read-only policy names of the host stop neither the shell nor the routing: ${[shell, ...flags].join(" ")}`, () => {
-  const run = (s, script) => spawnSync(shell, [...flags, "-c", script, "fixture", ENV_ZSH], { cwd: s.root, env: { ...s.env, TMPDIR: s.root }, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 5000 });
-  for (const names of [[...KEYS, "DEV_RECORDS"], ["LAB_ROOT"], ["DEV_EXTERNAL"], ["DEV_RECORDS"]]) for (const value of ["host", "", "/host/path", "__cd_yes", "__cd_no"]) for (const extension of [false, true]) {
+for (const [shell, ...flags] of MODES) test(`read-only policy names of the host stop neither the shell nor the routing: ${[shell, ...flags].join(" ")}`, async () => {
+  const args = (script) => [...flags, "-c", script, "fixture", ENV_ZSH];
+  const options = (s) => ({ cwd: s.root, env: { ...s.env, TMPDIR: s.root } });
+  const run = (s, script) => spawnSync(shell, args(script), { ...options(s), stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 30000 });
+  const cases = [];
+  for (const names of [[...KEYS, "DEV_RECORDS"], ["LAB_ROOT"], ["DEV_EXTERNAL"], ["DEV_RECORDS"]]) for (const value of ["host", "", "/host/path", "__cd_yes", "__cd_no"]) for (const extension of [false, true]) cases.push({ names, value, extension });
+  const check = async ({ names, value, extension }) => {
     const s = sim(), label = `${names.length} names, ${JSON.stringify(value)}, ${extension}`;
     fs.appendFileSync(s.config, 'DEV_LAYOUT="records keep DEV_RECORDS Paperwork"\nDEPS_CAP_GB=5\n');
     // The private file still sees the policy under the ordinary names that are free.
     if (extension) mk(path.join(s.home, "dev/machine/env.private.zsh"), 'export SEEN="$MODELS_ROOT"\n');
     const show = 'printf "%s|" "$DEV_ENV_LOADED" "$CLEAN_DEV_MODE" "$DEVCACHE" "$CLEAN_DEV_WORK" "$DEVLAB" "$DEVDRIVE" "${SEEN-}"';
-    const r = run(s, `readonly ${names.map((name) => `${name}='${value}'`).join(" ")}; . "$1"; . "$1"; ${show}; printf "%s|" ${names.map((name) => `"$${name}"`).join(" ")}; echo end`);
+    const r = await shellRun(shell, args(`readonly ${names.map((name) => `${name}='${value}'`).join(" ")}; . "$1"; . "$1"; ${show}; printf "%s|" ${names.map((name) => `"$${name}"`).join(" ")}; echo end`), options(s));
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
     assert.equal(r.stderr, "", label);
     const seen = !extension ? "" : names.includes("MODELS_ROOT") ? value : path.join(s.vol, "models");
     assert.equal(r.stdout, `1|external|${s.ext}|${path.join(s.vol, "dev")}|${path.join(s.vol, "dev/lab")}|${path.join(s.vol, "dev")}|${seen}|${`${value}|`.repeat(names.length)}end\n`, label);
-  }
+  };
+  while (cases.length) await Promise.all(cases.splice(0, 4).map(check));
   // Free names behave as before: the host's value comes back and nothing of the policy stays behind.
   const s = sim();
   mk(path.join(s.home, "dev/machine/env.private.zsh"), "MODELS_ROOT=/mine\n");

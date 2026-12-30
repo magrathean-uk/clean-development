@@ -302,8 +302,9 @@ test("layout exit 2 on invalid layout entries, invalid policy and argument error
   }
   const s = layoutSim({ extra: "INTERNAL_ROOT=relative" });
   assert.equal(check(s).status, 2);
+  const plain = layoutSim();
   for (const args of [["layout"], ["layout", "--check", "--write-readmes"], ["layout", "--write-readmes", "--json"], ["layout", "--check", "--bogus"]]) {
-    assert.equal(cli(layoutSim(), args).status, 2, args.join(" "));
+    assert.equal(cli(plain, args).status, 2, args.join(" "));
   }
 });
 
@@ -394,17 +395,12 @@ test("a refresh keeps the permission bits of a README, and a new one follows the
   assert.ok(writeReadmes(s.env).lines.includes(`wrote ${readme}`)); assert.equal(mode(), 0o600);
 });
 
-test("layout escapes a backslash beside a table separator", () => {
-  const s = layoutSim({ extra: String.raw`DEV_LAYOUT="archive keep Keep \| Restore"` });
-  assert.equal(cli(s, ["layout", "--write-readmes"]).status, 0);
-  const readme = fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8");
-  assert.ok(readme.includes(String.raw`| Keep \\\| Restore | internal |`));
-});
-
 test("placeholders and entities in purposes and rules stay visible when the README is rendered", () => {
-  const s = layoutSim({ extra: "DEV_LAYOUT=\"archive keep One <year> each, R&D & &lt; as text\"\nDEV_RULE=\"A project's paperwork goes in records/<project>/; scratch goes in work/.\"" });
+  const s = layoutSim({ extra: String.raw`DEV_LAYOUT="attic keep Keep \| Restore"` + "\nDEV_LAYOUT=\"archive keep One <year> each, R&D & &lt; as text\"\nDEV_RULE=\"A project's paperwork goes in records/<project>/; scratch goes in work/.\"" });
   writeReadmes(s.env);
   const readme = fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8");
+  // A backslash beside a table separator is escaped as well.
+  assert.ok(readme.includes(String.raw`| Keep \\\| Restore | internal |`));
   assert.ok(readme.includes(String.raw`| One \<year> each, R&D & \&lt; as text |`));
   assert.ok(readme.includes(String.raw`3. A project's paperwork goes in records/\<project>/; scratch goes in work/.`));
   assert.deepEqual(checkLayout(s.env).findings, []);
@@ -471,29 +467,6 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
     const twice = spawnSync(shell, ["-c", '. "$1"; a="$(env | sort)"; . "$1"; b="$(env | sort)"; [ "$a" = "$b" ] && printf same', "fixture", path.join(plugin, "machine", "env.zsh")], {
       cwd: s.root, env: { ...s.env, DEV_ENV_INSPECT_ONLY: "1" }, encoding: "utf8", timeout: 5000 });
     assert.equal(twice.stdout, "same", twice.stderr);
-  });
-
-  test(`${shell}: DEV_EXTERNAL and EXTERNAL_ROOT validation agree with the runtime`, () => {
-    const cases = [
-      [`EXTERNAL_ROOT=\${DEV_EXTERNAL}/machine`, true],          // EXTERNAL_ROOT below the dev root
-      ["DEV_EXTERNAL=/elsewhere/dev", false],                    // outside the mount point
-      ["DEV_EXTERNAL=relative/dev", false],
-      ["DEV_EXTERNAL=${EXTERNAL_ROOT}/../dev", false],
-      ['DEV_LAYOUT=source keep unquoted', true],                // a layout-only problem never changes routing
-      ["X=$DEV_LAYOUT", false]
-    ];
-    for (const [line, valid] of cases) {
-      const s = sim();
-      fs.appendFileSync(s.config, `DEV_EXTERNAL=${s.vol}/dev\n`);
-      if (line.startsWith("EXTERNAL_ROOT=")) fs.appendFileSync(s.config, `${line}\nEXTERNAL_CACHE=\${EXTERNAL_ROOT}/cache\n`);
-      else fs.appendFileSync(s.config, `${line}\n`);
-      if (valid) fs.mkdirSync(path.join(s.vol, "dev", "machine", "cache"), { recursive: true });
-      const conf = loadConf(s.env);
-      assert.equal(conf.valid, valid, `${line}: ${conf.errors.join("; ")}`);
-      const env = shellEnv(s, shell, { DEV_ENV_INSPECT_ONLY: "1" });
-      assert.equal(env.CLEAN_DEV_MODE, valid ? "external" : "internal", line);
-      if (valid && line.startsWith("EXTERNAL_ROOT=")) assert.equal(env.DEVCACHE, path.join(s.vol, "dev", "machine", "cache"));
-    }
   });
 }
 

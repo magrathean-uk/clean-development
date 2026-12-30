@@ -43,7 +43,7 @@ Clean Development gives macOS workstations storage routing, a read-only report a
   - `contract.test.mjs`: the contract and the document guard against the code. `release.test.mjs`: the release digest and the check against the tag.
   - `policy-cases.test.mjs`: one table of policies for both readers. `policy.test.mjs`: errors, warnings and drive selection. `env-modes.sh`: `env.zsh` in both modes.
   - `cleanup.test.mjs`, `cleanup-reasons.test.mjs`, `apply.test.mjs` and `scan-safety.test.mjs`: what is offered, the reasons, the moves, and locks, signals and budgets.
-  - `cli.test.mjs`, `hook.test.mjs`, `report.test.mjs`, `lanes.test.mjs`, `layout.test.mjs`, `layout-safety.test.mjs` and `runtime.test.mjs`: the other commands.
+  - `cli.test.mjs`, `hook.test.mjs`, `report.test.mjs`, `lanes.test.mjs`, `layout.test.mjs`, `layout-safety.test.mjs`: the other commands. `runtime.test.mjs`: the plugin manifests carry no hooks and name the current version.
   - `launch.test.mjs`, `merge-hooks.test.mjs`, `deployment.test.mjs`, `installer-rollback.test.mjs`, `installer-lock.test.mjs` and `complete-body.test.mjs`: Node.js search, hook merge, install, rollback and locks.
 
 ## Commands
