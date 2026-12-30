@@ -278,7 +278,7 @@ test("authority that is lost during an apply stops the next move with the reason
       const file = path.join(project, ".clean-development.json");
       // The declaration stays; only the switch changes.
       const change = () => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), enabled: false }));
-      return { item: target, project, change, reason: "" };
+      return { item: target, project, change, reason: "the selected project is disabled" };
     }
   };
   for (const [name, arrange] of Object.entries(cases)) {

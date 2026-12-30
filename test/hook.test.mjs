@@ -91,6 +91,8 @@ test("free space that nobody can measure is named as unavailable, and low space 
   assert.match(contextText(s.env, () => null, s.cwd), /free=Unavailable$/);
   // One free byte is below any limit that could be built in; the real disk of the machine is never that full.
   assert.doesNotMatch(contextText(s.env, () => 1, s.cwd), /cleanup/);
+  // The free space is that of the drive in use, not of the home folder.
+  assert.match(contextText(s.env, (p) => (p.startsWith(s.home) ? 20 : 500) * 1024 ** 3, s.cwd), /mode=external.*free=500 GiB$/);
 });
 
 test("context names a missing policy and an invalid layout", () => {

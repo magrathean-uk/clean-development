@@ -396,13 +396,15 @@ test("a refresh keeps the permission bits of a README, and a new one follows the
 });
 
 test("placeholders and entities in purposes and rules stay visible when the README is rendered", () => {
-  const s = layoutSim({ extra: String.raw`DEV_LAYOUT="attic keep Keep \| Restore"` + "\nDEV_LAYOUT=\"archive keep One <year> each, R&D & &lt; as text\"\nDEV_RULE=\"A project's paperwork goes in records/<project>/; scratch goes in work/.\"" });
+  const s = layoutSim({ extra: String.raw`DEV_LAYOUT="attic keep Keep \| Restore"` + "\nDEV_LAYOUT=\"archive keep One <year> each, R&D & &lt; as text\"\nDEV_RULE=\"A project's paperwork goes in records/<project>/; scratch goes in work/.\"\nDEV_RULE=\"Budget $500 for ${HOME} and $HOME.\"" });
   writeReadmes(s.env);
   const readme = fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8");
   // A backslash beside a table separator is escaped as well.
   assert.ok(readme.includes(String.raw`| Keep \\\| Restore | internal |`));
   assert.ok(readme.includes(String.raw`| One \<year> each, R&D & \&lt; as text |`));
   assert.ok(readme.includes(String.raw`3. A project's paperwork goes in records/\<project>/; scratch goes in work/.`));
+  // A dollar sign in a layout key is text.
+  assert.ok(readme.includes("4. Budget $500 for ${HOME} and $HOME."), readme);
   assert.deepEqual(checkLayout(s.env).findings, []);
 });
 

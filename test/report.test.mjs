@@ -768,7 +768,7 @@ test("report gives no external free space for a same-device folder that is not a
 test("report text escapes control characters and keeps complete paths", () => {
   const longPath = `/fixture/${"long-directory/".repeat(8)}cache`;
   const result = {
-    mode: "internal", root: "/fixture/root", work: null, drives: [],
+    mode: "internal", root: "/fixture/root", work: null, drives: [{ name: "external", free: null, path: "/fixture/missing" }],
     roots: [{ name: "internal", path: longPath, bytes: 9000, allocated: 1536 }],
     routing: [{ name: "GOCACHE", value: "/fixture/\u001b[2Jcache\npolicy: none", reason: "outside root" }],
     caches: [], sessions: null, homes: [], warnings: [], errors: []
@@ -777,6 +777,8 @@ test("report text escapes control characters and keeps complete paths", () => {
   for (const options of [{ width: 80 }, { width: 40 }, undefined]) {
     const text = reportText(result, options);
     assert.ok(text.includes(longPath));
+    assert.match(text, /external free:\s+Unavailable/);
+    assert.match(text, /work root:\s+none usable/);
     assert.ok(text.includes("\\u001b[2Jcache\\u000apolicy: none"), "control characters are escaped");
     assert.doesNotMatch(text, /\u001b/);
   }
