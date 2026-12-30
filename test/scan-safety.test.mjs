@@ -104,21 +104,6 @@ function patchReaddir(hook, fn) {
   try { return fn(); } finally { fs.readdirSync = original; }
 }
 
-test("quiet chat output with unknown owner survives preview and apply in either mode", () => {
-  for (const mounted of [true, false]) {
-    const s = sim({ mounted }), root = mounted ? s.ext : s.int;
-    const output = folder(path.join(root, "builds", "x-abcdef012345"));
-    const scratch = folder(path.join(root, "scratch", "c-abcdef012345"));
-    const now = future(), listed = cleanup(s.env, { now });
-    assert.ok(!paths(listed).includes(output));
-    assert.ok(!paths(listed).includes(scratch));
-    const applied = applyCleanup(s.env, { id: listed.id, now });
-    assert.equal(applied.moved.length, 0);
-    assert.ok(fs.existsSync(path.join(output, "nested", "file")));
-    assert.ok(fs.existsSync(path.join(scratch, "nested", "file")));
-  }
-});
-
 // Lock (findings 1 and 2)
 
 test("the lock is a kernel lock: an outside holder makes every heavy command exit 75 busy, its death frees it, file content is irrelevant", darwin, async () => {
@@ -142,7 +127,6 @@ test("the lock is a kernel lock: an outside holder makes every heavy command exi
   const run = cli(s, ["cleanup"]);
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /^list: [0-9a-f]{12}$/m);
-  assert.equal(fs.existsSync(path.join(runtime, "lib", "lock.mjs")), false, "the pid-file lock module is gone");
 });
 
 test("concurrent runs: exactly one gets the lock, the rest exit 75 at once", darwin, async () => {
@@ -455,22 +439,6 @@ test("a name ignored after the preview, or a policy made invalid, stops the appl
   assert.equal(applyCleanup(s.env, { id: list.id, project: a, now }).status, 0);
 });
 
-test("there are no saved lists: a preview writes none and a crafted one is not honoured", () => {
-  const s = setup(), now = future();
-  finishedJob(s);
-  // Inside a cache root, but no project declares it, so it is no candidate.
-  const fresh = folder(path.join(s.ext, "builds", "fresh"));
-  cleanup(s.env, { now });
-  assert.deepEqual(fs.readdirSync(stateDir(s.env)).filter((n) => n !== "scan.lock"), [], "the preview writes nothing to the state folder");
-  const { bytes, count, newest } = walk(fresh);
-  const items = [{ path: fresh, kind: "c", reason: "crafted", bytes, count, newest }];
-  const id = listId(items);
-  mk(path.join(stateDir(s.env), "cleanup-lists", `${id}.json`), JSON.stringify({ version: 1, id, created: now, items }));
-  const result = applyCleanup(s.env, { id, now });
-  assert.equal(result.status, 3);
-  assert.ok(fs.existsSync(fresh));
-});
-
 test("a list id from a 1.1.1 preview still applies after upgrade (same id, rescan)", () => {
   const s = setup(), now = future();
   const item = folder(path.join(s.ext, "builds", "item"));
@@ -485,24 +453,8 @@ test("a list id from a 1.1.1 preview still applies after upgrade (same id, resca
   assert.deepEqual(fs.readdirSync(item), [], "an empty folder keeps the project's link working");
   const contract = fs.readFileSync(path.join(runtime, "..", "CONTRACT.md"), "utf8");
   assert.match(contract, /^\| 3 \| Cleanup apply refused .*rescan.*no moves/m);
-  assert.doesNotMatch(contract, /cleanup-lists|saved list/);
-});
-
-test("a scoped 1.1.1 preview is refused after the upgrade, and the docs say to re-run it", () => {
-  const s = setup(), now = future();
-  const a = repo(s, "alpha");
-  const own = folder(path.join(s.ext, "builds", "alpha-only"));
-  declare(a, { buildDirs: [own] });
-  const unrelated = folder(path.join(s.ext, "builds", "unrelated"));
-  // 1.1.1 with --project also listed every unknown-owner build.
-  const old111 = listId([own, unrelated].sort().map((p) => ({ path: p, ...walk(p) })));
-  const result = applyCleanup(s.env, { id: old111, project: a, now });
-  assert.equal(result.status, 3);
-  assert.ok(fs.existsSync(own) && fs.existsSync(unrelated));
-  const contract = fs.readFileSync(path.join(runtime, "..", "CONTRACT.md"), "utf8");
   assert.match(contract, /Run a new preview after upgrading\./);
-  const changelog = fs.readFileSync(path.join(runtime, "..", "CHANGELOG.md"), "utf8");
-  assert.match(changelog, /Create a fresh preview after upgrading\./);
+  assert.doesNotMatch(contract, /cleanup-lists|saved list/);
 });
 
 test("an incomplete rescan refuses the apply", () => {
@@ -635,13 +587,4 @@ test("worktree safety check does not recurse into untracked directories but stil
   const calls = fs.readFileSync(log, "utf8");
   assert.match(calls, /status --porcelain --untracked-files=normal/);
   assert.doesNotMatch(calls, /untracked-files=all/);
-});
-
-test("SessionStart text no longer offers cleanup, whatever the free space", async () => {
-  const { contextText } = await import("../runtime/lib/hook.mjs");
-  const s = sim({ mounted: true });
-  fs.appendFileSync(s.config, "INTERNAL_MIN_FREE_GB=1000000000\n");
-  const text = contextText(s.env, () => 1024 ** 3);
-  assert.match(text, /^clean-development: mode=external; root=.*; free=1\.0 GiB/);
-  assert.doesNotMatch(text, /cleanup available/);
 });

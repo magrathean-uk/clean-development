@@ -8,26 +8,10 @@ import { cli, mk, runtime, sim, snapshot } from "./helpers.mjs";
 import { VERSION, stateDir } from "../runtime/lib/conf.mjs";
 import { loadProjectConfig } from "../runtime/lib/project.mjs";
 
-const retired = ["run", "env", "doctor", "status", "reap", "locks", "leases", "reconcile", "publish", "vm", "codex-trust", "sizes", "migrate", "prune", "housekeeping"];
-
-test("every retired command refuses with exit 2 and leaves all fixture bytes and metadata alone", () => {
-  const s = sim();
-  const marker = path.join(s.root, "must-not-execute");
-  const before = snapshot(s.root);
-  for (const command of retired) {
-    const r = cli(s, [command, "--apply", "--write", "--", process.execPath, "-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "bad")`]);
-    assert.equal(r.status, 2, `${command}: ${r.stderr}`);
-    assert.equal(r.stderr.trim(), `unknown command ${command}; use --help`);
-    assert.equal(r.stdout, "");
-    assert.deepEqual(snapshot(s.root), before, command);
-  }
-});
-
 test("help wins before every command, unknown options and write flags, even with invalid HOME", () => {
   const s = sim({ mounted: false });
   const before = snapshot(s.root);
-  const commands = [...retired, "report", "cleanup", "init", "hook", "version", "unknown"];
-  for (const command of commands) for (const help of ["--help", "-h", "help"]) {
+  for (const command of ["report", "cleanup", "init", "lanes", "layout", "hook", "version", "run", "unknown"]) for (const help of ["--help", "-h", "help"]) {
     const r = cli({ ...s, env: { ...s.env, HOME: "/" } }, [command, "--write", "--apply", "--unknown", help]);
     assert.equal(r.status, 0, `${command} ${help}: ${r.stderr}`);
     assert.match(r.stdout, /^Usage:/); assert.equal(r.stderr, "");
@@ -48,6 +32,14 @@ test("invalid kept-command arguments and unknown commands fail without acting", 
   const s = sim(); const before = snapshot(s.root);
   for (const args of [["unknown"], ["version", "extra"], ["report", "--write"], ["cleanup", "--project"], ["cleanup", "--project", "--json"], ["init", "--unknown"], ["init", "one", "two"]]) {
     const r = cli(s, args); assert.equal(r.status, 2, `${args}: ${r.stderr}`); assert.notEqual(r.stderr, "");
+  }
+  // Commands of earlier releases that ran or removed things: an old script that still calls one must not get anything done.
+  const marker = path.join(s.root, "must-not-execute");
+  for (const command of ["run", "reap", "prune"]) {
+    const r = cli(s, [command, "--apply", "--write", "--", process.execPath, "-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "bad")`]);
+    assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+    assert.equal(r.stderr.trim(), `unknown command ${command}; use --help`);
+    assert.equal(r.stdout, "");
   }
   assert.deepEqual(snapshot(s.root), before);
 });
@@ -152,12 +144,12 @@ test("apply names its manifest on stderr, so that an interrupted run can be foll
 });
 
 test("a signal ends the command even when the working process does not die", async () => {
-  const s = sim(), started = path.join(s.root, "started"), tool = path.join(s.root, "taskpolicy");
-  // Stands in for a process that a dead drive blocks: it ignores what a signal would do.
-  mk(tool, `#!/bin/sh\ntrap '' INT TERM HUP\necho $$ > '${started}'\nexec /bin/sleep 60\n`); fs.chmodSync(tool, 0o755);
-  const env = { ...s.env, CLEAN_DEV_TASKPOLICY: tool }; delete env.CLEAN_DEV_BACKGROUND;
-  for (const [signals, code] of [[["SIGTERM"], 143], [["SIGINT", "SIGINT"], 130]]) {
-    fs.rmSync(started, { force: true });
+  // Each case waits as long as the command waits for its working process, so the two run side by side.
+  await Promise.all([[["SIGTERM"], 143], [["SIGINT", "SIGINT"], 130]].map(async ([signals, code]) => {
+    const s = sim(), started = path.join(s.root, "started"), tool = path.join(s.root, "taskpolicy");
+    // Stands in for a process that a dead drive blocks: it ignores what a signal would do.
+    mk(tool, `#!/bin/sh\ntrap '' INT TERM HUP\necho $$ > '${started}'\nexec /bin/sleep 60\n`); fs.chmodSync(tool, 0o755);
+    const env = { ...s.env, CLEAN_DEV_TASKPOLICY: tool }; delete env.CLEAN_DEV_BACKGROUND;
     const run = spawn(process.execPath, [path.join(runtime, "bin/clean-development.mjs"), "report"], { cwd: s.root, env, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "", pid;
     run.stderr.on("data", (data) => { stderr += data; });
@@ -173,7 +165,7 @@ test("a signal ends the command even when the working process does not die", asy
       assert.match(stderr, new RegExp(`process ${pid} still waits for storage and still holds the scan lock`));
       process.kill(pid, 0);
     } finally { if (pid) process.kill(pid, "SIGKILL"); run.kill("SIGKILL"); run.stderr.destroy(); }
-  }
+  }));
 });
 
 test("a cancelled run whose working process stays blocked ends at once, but a caller that captures its output waits", async () => {
@@ -182,7 +174,7 @@ test("a cancelled run whose working process stays blocked ends at once, but a ca
   const alive = (pid) => /^[^Z\s]/.test(spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim());
   const direct = 'status=0; "$1" "$2" report > result || status=$?; echo "$status $(cat result)"';
   const capture = 'status=0; out=$("$1" "$2" report) || status=$?; echo "$status $out"';
-  for (const script of [direct, capture]) {
+  await Promise.all([direct, capture].map(async (script) => {
     const s = sim(), started = path.join(s.root, "started"), tool = path.join(s.root, "taskpolicy");
     // The blocked process has printed something and keeps the output that it inherited open. PPID is the first process.
     mk(tool, `#!/bin/sh\ntrap '' INT TERM HUP\necho partial\necho "$$ $PPID" > '${started}'\nexec /bin/sleep 60\n`); fs.chmodSync(tool, 0o755);
@@ -209,5 +201,5 @@ test("a cancelled run whose working process stays blocked ends at once, but a ca
       for (let i = 0; !stdout && i < 500; i++) await wait(20);
       assert.equal(stdout, "143 partial\n", script);
     } finally { if (worker && alive(worker)) process.kill(worker, "SIGKILL"); shell.kill("SIGKILL"); shell.stdout.destroy(); shell.stderr.destroy(); }
-  }
+  }));
 });

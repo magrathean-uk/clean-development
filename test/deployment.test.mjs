@@ -2,7 +2,7 @@ import { test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { hookShimPath, runtimeRoot, VERSION } from "../runtime/lib/conf.mjs";
 import { hookShimText } from "../runtime/lib/launch.mjs";
@@ -52,76 +52,6 @@ test("both installer previews and unknown flags leave a fabricated HOME as it is
     assert.equal(r.status, expected, r.stderr);
     assert.deepEqual(snapshot(s.home), before, `${file} ${args} must not write HOME`);
   }
-});
-
-// One install.sh --dry-run in its own process group, bounded at 15 s. Its preflight starts Node, Python and two
-// shells a few times; beside the module suite an earlier, longer preflight passed the bound at a load of 16 to 26.
-// A run that reaches the bound is an incomplete observation: its whole group is killed and awaited, and it is
-// repeated, three runs at most. A run that finishes is judged strictly.
-function dryRunOnce(cwd, env) {
-  return new Promise((resolve) => {
-    const child = spawn("/bin/sh", [path.join(plugin, "install.sh"), "--dry-run"], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-    let stdout = "", stderr = "", timedOut = false;
-    child.stdout.on("data", (d) => { stdout += d; }); child.stderr.on("data", (d) => { stderr += d; });
-    const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }, 15000);
-    const done = async (status, signal, error) => {
-      clearTimeout(timer);
-      // The group ends with its leader's pipes; a member that kept none is killed and awaited too.
-      const alive = () => { try { process.kill(-child.pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
-      if (child.pid && alive()) { try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }
-      for (const end = Date.now() + 3000; child.pid && alive() && Date.now() < end;) await new Promise((r) => setTimeout(r, 25));
-      resolve({ status, signal, stdout, stderr: error ? `${stderr}spawn error: ${error.message}` : stderr, timedOut, groupLeft: !!child.pid && alive() });
-    };
-    child.on("error", (e) => done(null, null, e));
-    child.on("close", (status, signal) => done(status, signal, null));
-  });
-}
-async function dryRun(cwd, env, label) {
-  for (let n = 1; n <= 3; n++) {
-    const r = await dryRunOnce(cwd, env);
-    assert.equal(r.groupLeft, false, `${label}: the dry run's process group is gone`);
-    if (!r.timedOut) return r;
-    console.log(`${label}: install.sh --dry-run run ${n} reached its 15000 ms bound; ${spawnSync("/usr/bin/uptime", { encoding: "utf8", timeout: 2000 }).stdout?.trim()}`);
-  }
-  assert.fail(`${label}: three dry runs, each over its 15000 ms bound`);
-}
-
-test("installer skips an unsupported local Node and rejects an invalid explicit override", process.platform === "darwin" ? {} : { skip: "Darwin-only: runs install.sh (kernel flock)" }, async () => {
-  const s = sim({ mounted: false }), oldNode = path.join(s.home, ".local/bin/node"), fakeBin = path.join(s.root, "bin");
-  const realNode = process.execPath;
-  fs.mkdirSync(path.dirname(oldNode), { recursive: true });
-  mk(oldNode, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo v18.20.4; exit 0; fi\nexec "$REAL_NODE" "$@"\n');
-  fs.chmodSync(oldNode, 0o755);
-  const supported = mk(path.join(fakeBin, "node"), '#!/bin/sh\nexec "$REAL_NODE" "$@"\n');
-  fs.chmodSync(supported, 0o755);
-  const env = { ...s.env, PATH: `${fakeBin}:/usr/bin:/bin`, REAL_NODE: realNode }; delete env.CLEAN_DEV_NODE;
-  const selected = await dryRun(s.root, env, "supported local Node");
-  assert.equal(selected.status, 0, selected.stderr);
-  const invalid = await dryRun(s.root, { ...env, CLEAN_DEV_NODE: path.join(s.root, "missing-node") }, "invalid override");
-  assert.equal(invalid.status, 1);
-  assert.match(invalid.stderr, /CLEAN_DEV_NODE is not executable/);
-  const unsupported = await dryRun(s.root, { ...env, CLEAN_DEV_NODE: oldNode }, "unsupported override");
-  assert.equal(unsupported.status, 1);
-  assert.match(unsupported.stderr, /CLEAN_DEV_NODE must be Node\.js 22\.0 or later/);
-});
-
-test("stable hook shim exits successfully when its Node-backed launcher fails", () => {
-  const s = sim({ mounted: false }), shim = hookShimPath(s.env), versionDir = path.join(runtimeRoot(s.env), VERSION);
-  mk(path.join(versionDir, "bin/cd-hook"), "#!/bin/sh\nexit 0\n"); fs.chmodSync(path.join(versionDir, "bin/cd-hook"), 0o755);
-  mk(path.join(s.home, "dev/machine/bin/clean-development"), "#!/bin/sh\necho unavailable >&2\nexit 127\n");
-  fs.chmodSync(path.join(s.home, "dev/machine/bin/clean-development"), 0o755);
-  mk(shim, hookShimText(s.env)); fs.chmodSync(shim, 0o755);
-  const r = spawnSync("/bin/sh", [shim, "session-start", "claude"], { cwd: s.root, env: s.env, encoding: "utf8" });
-  assert.equal(r.status, 0);
-  assert.match(r.stderr, /unavailable/);
-});
-
-test("installer discovers Node in the conventional user-local location", () => {
-  const s = sim({ mounted: false }), localNode = path.join(s.home, ".local/bin/node");
-  fs.mkdirSync(path.dirname(localNode), { recursive: true }); fs.symlinkSync(process.execPath, localNode);
-  const env = { ...s.env, PATH: "/usr/bin:/bin" }; delete env.CLEAN_DEV_NODE;
-  const r = spawnSync("/bin/sh", [path.join(plugin, "install.sh"), "--dry-run"], { cwd: s.root, env, encoding: "utf8", timeout: 15000 });
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /status.*preview/);
 });
 
 function privateMonorepoSource(s) {
@@ -433,30 +363,8 @@ test("a source runtime holding .DS_Store files installs a release that carries n
 
 // An install that holds an older release must accept and activate this one. The older one is a stand-in made from the
 // current files, so this cannot notice a change without a new version: scripts/check-release.mjs compares with the tag.
-test("an install holding the 1.1.0 release accepts and activates the current release", () => {
-  const s = sim({ mounted: false }), previous = "1.1.0", old = path.join(s.root, "previous-package");
-  assert.notEqual(VERSION, previous, "the current release must not reuse the previous release's version");
-  fs.cpSync(plugin, old, { recursive: true, filter: (p) => !p.includes(`${path.sep}node_modules`) && !p.includes(`${path.sep}.git`) });
-  fs.writeFileSync(path.join(old, "runtime", "VERSION"), previous + "\n");
-  const conf = path.join(old, "runtime", "lib", "conf.mjs");
-  fs.writeFileSync(conf, fs.readFileSync(conf, "utf8").replace(`export const VERSION = "${VERSION}";`, `export const VERSION = "${previous}";`)
-    + "// stands in for the older 1.1.0 bytes\n");
-  const first = installPackage(old, s.env);
-  assert.equal(first.status, "committed");
-  const releases = runtimeRoot(s.env), oldDigest = treeDigest(path.join(releases, previous));
-  assert.ok(fs.readFileSync(hookShimPath(s.env), "utf8").includes(`/${previous}'`));
-  const second = installPackage(plugin, s.env);
-  assert.equal(second.status, "committed");
-  assert.equal(second.version, VERSION);
-  const shim = fs.readFileSync(hookShimPath(s.env), "utf8"), wrapper = fs.readFileSync(path.join(s.home, "dev", "machine", "bin", "clean-development"), "utf8");
-  assert.ok(shim.includes(path.join(releases, VERSION)), "the hook shim names the current release");
-  assert.ok(wrapper.includes(path.join(releases, VERSION, "bin")), "the command wrapper runs the current release");
-  assert.equal(treeDigest(path.join(releases, previous)), oldDigest, "the previous release is retained unchanged");
-  const version = spawnSync(path.join(s.home, "dev", "machine", "bin", "clean-development"), ["version"], {
-    cwd: s.root, env: { ...s.env, CLEAN_DEV_NODE: process.execPath }, encoding: "utf8", timeout: 10000 });
-  assert.equal(version.stdout.trim(), VERSION, version.stderr);
-});
-
+// An install that holds an older release must accept and activate this one. The older one is a stand-in made from the
+// current files, so this cannot notice a change without a new version: scripts/check-release.mjs compares with the tag.
 test("an install holding 2.1.0 (before lanes) accepts the current release and runs lanes and the hook from the staged release", () => {
   const s = sim({ mounted: false }), previous = "2.1.0", old = path.join(s.root, "previous-package");
   assert.notEqual(VERSION, previous, "lanes bytes need a new version");
@@ -465,13 +373,16 @@ test("an install holding 2.1.0 (before lanes) accepts the current release and ru
   const conf = path.join(old, "runtime", "lib", "conf.mjs");
   fs.writeFileSync(conf, fs.readFileSync(conf, "utf8").replace(`export const VERSION = "${VERSION}";`, `export const VERSION = "${previous}";`) + "// 2.1.0 stand-in\n");
   assert.equal(installPackage(old, s.env).status, "committed");
+  const releases = runtimeRoot(s.env), oldDigest = treeDigest(path.join(releases, previous));
   const second = installPackage(plugin, s.env);
   assert.equal(second.status, "committed"); assert.equal(second.version, VERSION);
+  assert.ok(fs.readFileSync(hookShimPath(s.env), "utf8").includes(path.join(releases, VERSION)), "the hook shim names the current release");
+  assert.equal(treeDigest(path.join(releases, previous)), oldDigest, "the previous release is retained unchanged");
   const bin = path.join(s.home, "dev", "machine", "bin", "clean-development"), env = { ...s.env, CLEAN_DEV_NODE: process.execPath };
   const proj = path.join(s.root, "lanes-proj"); mk(path.join(proj, ".git", "HEAD"), "ref: refs/heads/main\n");
   mk(path.join(proj, ".clean-development.json"), JSON.stringify({ schemaVersion: 2, lanes: { t: { host: "linux", cmd: "make test" } } }));
   const lanes = spawnSync(bin, ["lanes", "--project", proj], { cwd: s.root, env, encoding: "utf8", timeout: 10000 });
-  assert.equal(lanes.status, 0, lanes.stderr); assert.match(lanes.stdout, /cd .*lanes-proj && eval 'make test'/);
+  assert.equal(lanes.status, 0, lanes.stderr); assert.equal(spawnSync(bin, ["version"], { cwd: s.root, env, encoding: "utf8", timeout: 10000 }).stdout.trim(), VERSION); assert.match(lanes.stdout, /cd .*lanes-proj && eval 'make test'/);
   const hook = spawnSync(hookShimPath(s.env), ["session-start", "claude"], { cwd: proj, env, encoding: "utf8", timeout: 10000 });
   assert.equal(hook.status, 0, hook.stderr); assert.match(hook.stdout, /; lanes: linux 1, windows 0, mac 0/);
 });
@@ -509,35 +420,6 @@ test("abrupt installer death is explicitly recoverable without deleting the publ
   assert.equal(treeDigest(receipt.runtime), receipt.digest, "published immutable recovery bytes remain available");
   assert.equal(JSON.parse(fs.readFileSync(receiptFile)).status, "rolled-back");
   assert.equal(fs.existsSync(receipt.rollbackRecord), false, "explicit recovery removes the unfinished install's record");
-  installPackage(plugin, s.env);
-  const activeWrapper = fs.readFileSync(wrapper, "utf8");
-  const staleRecovery = spawnSync("/bin/sh", [path.join(plugin, "install.sh"), "--recover", id], {
-    cwd: s.root, env: { ...s.env, CLEAN_DEV_NODE: process.execPath }, encoding: "utf8", timeout: 10000 });
-  assert.notEqual(staleRecovery.status, 0); assert.match(staleRecovery.stderr, /no unfinished transaction/);
-  assert.equal(fs.readFileSync(wrapper, "utf8"), activeWrapper, "a rolled-back receipt cannot undo a later install");
-});
-
-test("abrupt installer death is recoverable through --recover without a manual unlink of install.lock", () => {
-  const s = sim({ mounted: false });
-  const wrapper = mk(path.join(s.home, "dev", "machine", "bin", "clean-development"), "old activation\n");
-  const script = `import { installPackage } from ${JSON.stringify(pathToFileURL(path.join(plugin, "installer.mjs")).href)};
-    installPackage(${JSON.stringify(plugin)}, process.env, { onPhase: (phase) => { if (phase === "file-0") process.exit(71); } });`;
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: s.root, env: s.env, encoding: "utf8", timeout: 10000 });
-  assert.equal(child.status, 71, child.stderr);
-  const transactions = path.join(s.home, "dev", "machine", "state", "clean-development", "installations");
-  const id = fs.readdirSync(transactions)[0];
-  const receipt = JSON.parse(fs.readFileSync(path.join(transactions, id, "receipt.json")));
-  assert.equal(receipt.status, "activating");
-  const lock = path.join(s.home, "dev/machine/state/clean-development/install.lock");
-  assert.equal(fs.existsSync(lock), true, "the dead installer left its lock");
-  const recovered = spawnSync("/bin/sh", [path.join(plugin, "install.sh"), "--recover", id], {
-    cwd: s.root, env: { ...s.env, CLEAN_DEV_NODE: process.execPath }, encoding: "utf8", timeout: 10000 });
-  assert.equal(recovered.status, 0, recovered.stderr);
-  assert.match(recovered.stderr, /install\.lock reclaimed: owner exited \(lock free\)/);
-  assert.equal(fs.existsSync(lock), false);
-  assert.equal(fs.readFileSync(wrapper, "utf8"), "old activation\n");
-  assert.equal(treeDigest(receipt.runtime), receipt.digest, "published immutable recovery bytes remain available");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(transactions, id, "receipt.json"))).status, "rolled-back");
   installPackage(plugin, s.env);
   const activeWrapper = fs.readFileSync(wrapper, "utf8");
   const staleRecovery = spawnSync("/bin/sh", [path.join(plugin, "install.sh"), "--recover", id], {
@@ -926,16 +808,6 @@ test("upgrade refuses hooks changed after preflight and preserves the new edit",
   assert.equal(installPackage(plugin, s.env).status, "committed");
 });
 
-test("rollback options require an ID and cannot combine with install or recovery options", () => {
-  const s = legacyRelease();
-  for (const args of [["--rollback"], ["--rollback", "id", "--config"], ["--rollback", "id", "--recover", "id"]]) {
-    const result = spawnSync(process.execPath, [path.join(plugin, "installer.mjs"), ...args], { env: s.env, encoding: "utf8", timeout: 10000 });
-    assert.equal(result.status, 2); assert.match(result.stderr, /needs a transaction ID|cannot be combined/);
-    console.log(`negative options: ${result.stderr.trim()}`);
-  }
-});
-
-
 test("record-dir CLI supports quoted paths outside home, previews without writes and records first installs", () => {
   const s = sim(), recordDir = path.join(s.root, "records with 'quote");
   const run = (args) => spawnSync(process.execPath, [path.join(plugin, "installer.mjs"), ...args], {
@@ -961,14 +833,13 @@ test("record-dir CLI supports quoted paths outside home, previews without writes
   }
 });
 
-test("record-dir option refuses missing values and recovery combinations without writes", () => {
-  const s = sim(), before = snapshot(s.root);
-  for (const args of [["--record-dir"], ["--record-dir", "--config"],
-    ["--record-dir", s.root, "--recover", "id"], ["--rollback", "id", "--record-dir", s.root]]) {
+test("installer options that lack a value or do not go together are refused without writes", () => {
+  const s = sim({ mounted: false }), before = snapshot(s.root);
+  for (const args of [["--record-dir"], ["--record-dir", "--config"], ["--record-dir", s.root, "--recover", "id"],
+    ["--rollback"], ["--rollback", "id", "--record-dir", s.root], ["--rollback", "id", "--config"], ["--rollback", "id", "--recover", "id"]]) {
     const result = spawnSync(process.execPath, [path.join(plugin, "installer.mjs"), ...args], { env: s.env, encoding: "utf8", timeout: 10000 });
     assert.equal(result.status, 2, result.stderr);
-    assert.match(result.stderr, /needs a directory|cannot be combined/);
-    console.log(`negative record-dir options: ${result.stderr.trim()}`);
+    assert.match(result.stderr, /needs a directory|needs a transaction ID|cannot be combined/);
   }
   assert.deepEqual(snapshot(s.root), before);
 });

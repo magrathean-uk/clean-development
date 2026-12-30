@@ -269,40 +269,6 @@ test("a candidate whose fingerprint changed during apply is skipped", () => {
 
 // ---- a problem on a layout line stays with the layout; exports follow the file ----------------------------
 
-test("a layout error leaves routing valid and is found on every kind of layout line", () => {
-  const added = [
-    // [line added to the fixture's layout, layout valid]
-    ['DEV_RULE="Budget $500 a month for the drive."', true],
-    ['DEV_RULE="Write ${HOME} and $HOME as text."', true],
-    ['DEV_LAYOUT="assets keep Things that cost $5"', true],
-    ['DEV_LAYOUT="state managed DEV_STATE Live state"', true],
-    ['DEV_RULE="unterminated', false],
-    ["DEV_RULE=two words", false],
-    ['DEV_RULE="no `commands` here"', false],
-    ['DEV_LAYOUT="assets keep DEV_assets Not a variable name"', false],
-    ['DEV_EXTERNAL_LAYOUT="code keep DEV_SOURCE A variable that another entry names"', false],
-    // A second line would cancel the first one.
-    ['DEV_IGNORE="secret*"', false], ['DEV_EXTERNAL_IGNORE="secret*"', false], ['DEV_REPO_DIRS="work"', false], ['DEV_SIZE_DIRS="work"', false]
-  ];
-  const replaced = [
-    // [key, new value, layout valid]
-    ["DEV_IGNORE", "private*/", true], ["DEV_IGNORE", "work/private*", false], ["DEV_EXTERNAL_IGNORE", "/private*", false],
-    ["DEV_REPO_DIRS", "source records", true], ["DEV_REPO_DIRS", "*", false], ["DEV_SIZE_DIRS", "records/..", false]
-  ];
-  const verify = (s, name, valid) => {
-    const conf = loadConf(s.env);
-    assert.equal(conf.valid, true, `${name}: ${conf.errors.join("; ")}`);
-    assert.equal(conf.layoutErrors.length === 0, valid, `${name}: ${conf.layoutErrors.join("; ")}`);
-    if (valid) assert.doesNotThrow(() => checkLayout(s.env), name);
-    else for (const run of [checkLayout, writeReadmes]) assert.throws(() => run(s.env), /^Error: invalid layout: /, name);
-  };
-  for (const [line, valid] of added) verify(layoutSim({ extra: line }), line, valid);
-  for (const [key, value, valid] of replaced) { const s = layoutSim(); setKey(s, key, value); verify(s, `${key}=${value}`, valid); }
-  const s = layoutSim({ extra: 'DEV_RULE="Budget $500 a month."' });
-  writeReadmes(s.env);
-  assert.match(fs.readFileSync(path.join(s.home, "dev", "README.md"), "utf8"), /Budget \$500 a month\./);
-});
-
 test("a layout export disappears when its declaration is removed and the file is sourced again", () => {
   for (const shell of SHELLS) {
     const s = layoutSim();

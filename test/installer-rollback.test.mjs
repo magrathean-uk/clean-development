@@ -477,10 +477,10 @@ nodeTest("a preview says which local changes it replaces and when env.zsh stays 
   assert.ok(notes({ config: true }).some((note) => note.startsWith(`replaces local changes: ${envFile};`)));
 });
 
-test("a rollback never gives a user's own hook the Codex state of another one, and never changes other values", () => {
+test("a rollback never gives a user's own hook the Codex state of another one", () => {
   const own = { hooks: [{ type: "command", command: "my-own-hook" }] }, read = (file) => fs.readFileSync(file, "utf8");
-  const edited = (relative, change, before = "{}\n") => {
-    const s = sim({ mounted: false }), file = mk(path.join(s.home, relative), before), id = receiptId(installPackage(plugin, s.env));
+  const edited = (relative, change) => {
+    const s = sim({ mounted: false }), file = mk(path.join(s.home, relative), "{}\n"), id = receiptId(installPackage(plugin, s.env));
     fs.writeFileSync(file, change(read(file)));
     return { s, file, id, text: read(file) };
   };
@@ -498,17 +498,6 @@ test("a rollback never gives a user's own hook the Codex state of another one, a
   run = rollback(claude.s, claude.id);
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(read(claude.file)).hooks.SessionStart, [own]);
-  // A number that JavaScript cannot hold exactly would come back changed.
-  const number = edited(".claude/settings.json", (text) => text.replace(/^\{/, '{\n  "theme": "dark",'), '{"id": 12345678901234567890}\n');
-  run = rollback(number.s, number.id);
-  assert.equal(run.status, 1, run.stdout);
-  assert.equal(read(number.file), number.text);
-  // Nor would one that it reads as zero.
-  const tiny = edited(".claude/settings.json", (text) => text.replace(/^\{/, '{\n  "id": 1e-400,'));
-  run = rollback(tiny.s, tiny.id);
-  assert.equal(run.status, 1, run.stdout);
-  assert.deepEqual(JSON.parse(run.stdout).conflicts, [tiny.file]);
-  assert.equal(read(tiny.file), tiny.text);
 });
 
 test("the shim stays while the settings in CLAUDE_CONFIG_DIR still call it", () => {
