@@ -85,10 +85,12 @@ test("context handles invalid policy and HOME, and never offers cleanup, even wh
   assert.deepEqual(snapshot(s.root), before);
 });
 
-test("free space that nobody can measure is named as unavailable", async () => {
+test("free space that nobody can measure is named as unavailable, and low space never offers cleanup", async () => {
   const { contextText } = await import("../runtime/lib/hook.mjs");
   const s = sim();
   assert.match(contextText(s.env, () => null, s.cwd), /free=Unavailable$/);
+  // One free byte is below any limit that could be built in; the real disk of the machine is never that full.
+  assert.doesNotMatch(contextText(s.env, () => 1, s.cwd), /cleanup/);
 });
 
 test("context names a missing policy and an invalid layout", () => {
